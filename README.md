@@ -37,21 +37,20 @@
 - [Deploy to DietPi](#deploy-to-dietpi)
 - [Testing & CI](#testing--ci)
 - [Documentation](#documentation)
-- [License](#license)
+- [Author & License](#author--license)
 
 ## Architecture Overview
 
-```text
-[ESP32 / IoT / LAN Clients]
-        │  POST /events  (Authorization: Bearer <token>)
-        ▼
-[Axum HTTP Server] ──► Constant-time token check → Body limit (≤ 64 KB) → JSON validation
-        │  mpsc::Sender<StoredEvent> (bounded queue, default: 1024)
-        ▼
-[Single Writer Actor Task]
-   ├── Daily JSONL Append:  logs/events_YYYY-MM-DD.jsonl (flushed per event)
-   ├── Optional CSV Mirror: logs/telemetry_YYYY-MM-DD.csv (when type == "telemetry.env")
-   └── Retention Pruner:    Deletes expired rotated files older than retention_days
+```mermaid
+flowchart TD
+    Clients["ESP32 / IoT / LAN Clients"] -->|"POST /events (Bearer token)"| Server["Axum HTTP Server"]
+    Clients -->|"GET /health"| Health["Health Endpoint (200 OK)"]
+    Server --> Checks["Constant-time token check -> Body limit (<= 64 KB) -> JSON validation"]
+    Checks -->|"mpsc::Sender (bounded queue, default: 1024)"| Writer["Single Writer Actor Task"]
+    Writer -->|"Daily JSONL append (flushed per event)"| JSONL["logs/events_YYYY-MM-DD.jsonl"]
+    Writer -->|"Optional CSV mirror (type == telemetry.env)"| CSV["logs/telemetry_YYYY-MM-DD.csv"]
+    Pruner["Retention Pruner (startup + periodic)"] -->|"Delete files older than retention_days"| JSONL
+    Pruner -->|"Delete files older than retention_days"| CSV
 ```
 
 For sequence diagrams, shutdown guarantees, run/maintain procedures, and line-by-line implementation citations, read **[TECHNICAL.md](TECHNICAL.md)**.
