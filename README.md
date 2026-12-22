@@ -1,0 +1,235 @@
+<div align="center">
+
+# EveLog
+
+**Lightweight, device-agnostic HTTP event ingestion & daily rotating log daemon in Rust for Raspberry Pi, DietPi, ESP32, and edge Linux.**
+
+[![CI](https://github.com/viruchith/EveLog/actions/workflows/ci.yml/badge.svg)](https://github.com/viruchith/EveLog/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-ARMv7%20%7C%20DietPi%20%7C%20Linux-c51a4a?logo=raspberrypi)](deploy/cross-compile.sh)
+[![Version](https://img.shields.io/badge/Version-0.1.0-blue)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](Cargo.toml)
+
+[Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
+
+</div>
+
+---
+
+**EveLog** (`evelog`) is a single-binary, low-footprint HTTP event logger built with [Axum](https://github.com/tokio-rs/axum) and [Tokio](https://tokio.rs/). It replaces fragile microcontroller flash logging (e.g., ESP32 door monitors, DHT22 environmental sensors, network watchdogs) with a durable, RAMlog-safe JSONL and CSV ingestion service designed for resource-constrained single-board computers like the **Raspberry Pi 2B running DietPi**.
+
+## Why EveLog?
+
+- **RAMlog-Safe Persistence:** Writes strictly to your configured persistent `log_dir` (never `/var/log` or `/tmp`), eliminating silent log loss on power outages or reboots.
+- **Non-Blocking Ingestion & Backpressure:** HTTP handlers enqueue validated events into a bounded `tokio::sync::mpsc` channel; a single writer actor drains sequentially to prevent interleaved or corrupted lines, returning `503 Service Unavailable` when full.
+- **Device-Agnostic Envelope:** Accepts events from any HTTP client (ESP32, RP2040, bash scripts, cron jobs, Python services) with server-side UTC and local RFC 3339 timestamps.
+- **Daily Log Rotation & Retention Pruning:** Rotates `events_YYYY-MM-DD.jsonl` and optional `telemetry_YYYY-MM-DD.csv` daily by local date and automatically prunes files older than `retention_days` (default: 35) using strict filename-date parsing.
+- **Secure by Default:** Constant-time Bearer token authentication (`subtle::ConstantTimeEq`), redacted config debug output, request body size limits, and hardened `systemd` sandboxing.
+- **Minimal Edge Footprint:** Compiles to a single ARMv7 binary (`armv7-unknown-linux-gnueabihf`) with no external runtime dependencies or database server required.
+
+## Table of Contents
+
+- [Architecture Overview](#architecture-overview)
+- [Quickstart](#quickstart)
+- [Configuration](#configuration)
+- [API Reference](#api-reference)
+- [Python Smoke-Test Tooling](#python-smoke-test-tooling)
+- [Deploy to DietPi](#deploy-to-dietpi)
+- [Testing & CI](#testing--ci)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Architecture Overview
+
+```text
+[ESP32 / IoT / LAN Clients]
+        │  POST /events  (Authorization: Bearer <token>)
+        ▼
+[Axum HTTP Server] ──► Constant-time token check → Body limit (≤ 64 KB) → JSON validation
+        │  mpsc::Sender<StoredEvent> (bounded queue, default: 1024)
+        ▼
+[Single Writer Actor Task]
+   ├── Daily JSONL Append:  logs/events_YYYY-MM-DD.jsonl (flushed per event)
+   ├── Optional CSV Mirror: logs/telemetry_YYYY-MM-DD.csv (when type == "telemetry.env")
+   └── Retention Pruner:    Deletes expired rotated files older than retention_days
+```
+
+For sequence diagrams, shutdown guarantees, run/maintain procedures, and line-by-line implementation citations, read **[TECHNICAL.md](TECHNICAL.md)**.
+
+## Quickstart
+
+Run EveLog locally with environment overrides (no config file required):
+
+```bash
+EVELOG_AUTH_TOKEN="dev-secret-token" \
+EVELOG_LOG_DIR="./logs" \
+EVELOG_BIND_ADDR="127.0.0.1:8080" \
+cargo run
+```
+
+Or copy [`config.example.toml`](config.example.toml) and pass it explicitly:
+
+```bash
+cp config.example.toml config.toml
+# Edit config.toml and set a strong auth_token (e.g., `openssl rand -hex 32`)
+cargo run -- --config ./config.toml
+```
+
+## Configuration
+
+EveLog loads settings from a TOML file (`--config <path>`, defaulting to `./config.toml`). Any field can be overridden via `EVELOG_*` environment variables:
+
+| Key | Type | Default | Env Override | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `bind_addr` | `String` | `"0.0.0.0:8080"` | `EVELOG_BIND_ADDR` | TCP listen address |
+| `log_dir` | `PathBuf` | `"/home/dietpi/evelog/logs"` | `EVELOG_LOG_DIR` | Persistent directory for JSONL/CSV logs |
+| `auth_token` | `String` | *(required, non-empty)* | `EVELOG_AUTH_TOKEN` | Bearer token for `POST /events` |
+| `retention_days` | `u64` | `35` | `EVELOG_RETENTION_DAYS` | Days to retain daily rotated log files |
+| `queue_capacity` | `usize` | `1024` | `EVELOG_QUEUE_CAPACITY` | Bounded `mpsc` channel capacity |
+| `max_body_bytes` | `usize` | `65536` | `EVELOG_MAX_BODY_BYTES` | Maximum JSON payload size (bytes) |
+| `csv_mirror_enabled` | `bool` | `true` | `EVELOG_CSV_MIRROR` | Mirror `telemetry.env` events to CSV |
+| `prune_interval_secs` | `u64` | `3600` | `EVELOG_PRUNE_INTERVAL_SECS` | Interval between retention passes |
+
+## API Reference
+
+### `GET /health` *(Unauthenticated)*
+
+```bash
+curl -s http://127.0.0.1:8080/health | jq
+```
+
+`200 OK`:
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "uptime_secs": 42,
+  "queue_capacity": 1024
+}
+```
+
+### `POST /events` *(Bearer Auth Required)*
+
+```bash
+curl -i -X POST http://127.0.0.1:8080/events \
+  -H "Authorization: Bearer dev-secret-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "device": "esp32-door-01",
+    "type": "door.open",
+    "severity": "warn",
+    "data": { "armed": true, "rssi": -58 }
+  }'
+```
+
+`202 Accepted`:
+
+```json
+{
+  "ok": true,
+  "accepted": true
+}
+```
+
+#### Telemetry Mirror (`type: "telemetry.env"`)
+
+```bash
+curl -i -X POST http://127.0.0.1:8080/events \
+  -H "Authorization: Bearer dev-secret-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "device": "esp32-dht22-01",
+    "type": "telemetry.env",
+    "severity": "info",
+    "data": { "temp_c": 24.5, "humidity_pct": 55.2 }
+  }'
+```
+
+| Status | Meaning |
+| :--- | :--- |
+| `202 Accepted` | Event validated and enqueued to writer actor |
+| `400 Bad Request` | Malformed JSON or failed schema validation |
+| `401 Unauthorized` | Missing, malformed, or invalid Bearer token |
+| `413 Payload Too Large` | Request body exceeds `max_body_bytes` |
+| `503 Service Unavailable` | Bounded writer queue is full or closed |
+
+## Python Smoke-Test Tooling
+
+Simulate IoT/ESP32 payloads locally using the optional Python helper inside [`tools/`](tools/):
+
+```bash
+./tools/setup_venv.sh
+source tools/.venv/bin/activate
+python tools/send_test_event.py \
+  --url http://127.0.0.1:8080/events \
+  --token dev-secret-token \
+  --device esp32-dht22-01 \
+  --type telemetry.env \
+  --severity info \
+  --data '{"temp_c": 24.5, "humidity_pct": 55.2}'
+```
+
+## Deploy to DietPi
+
+1. Cross-compile for Raspberry Pi 2B (`armv7-unknown-linux-gnueabihf`) using [`deploy/cross-compile.sh`](deploy/cross-compile.sh):
+
+```bash
+./deploy/cross-compile.sh
+```
+
+2. Transfer the binary, config template, and hardened [`systemd` unit](deploy/evelog.service):
+
+```bash
+ssh dietpi@<pi-ip> "mkdir -p /home/dietpi/evelog/logs"
+scp target/armv7-unknown-linux-gnueabihf/release/evelog dietpi@<pi-ip>:/tmp/evelog
+scp config.example.toml dietpi@<pi-ip>:/home/dietpi/evelog/config.toml
+scp deploy/evelog.service dietpi@<pi-ip>:/tmp/evelog.service
+```
+
+3. Set a strong `auth_token` in `/home/dietpi/evelog/config.toml`, then install and enable the service:
+
+```bash
+ssh dietpi@<pi-ip> "
+  sudo mv /tmp/evelog /usr/local/bin/evelog &&
+  sudo chmod 755 /usr/local/bin/evelog &&
+  chmod 600 /home/dietpi/evelog/config.toml &&
+  sudo mv /tmp/evelog.service /etc/systemd/system/evelog.service &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now evelog
+"
+```
+
+4. Verify status and logs:
+
+```bash
+sudo systemctl status evelog
+sudo journalctl -u evelog -f
+```
+
+See the full operations, backup, upgrade, and troubleshooting guide in **[TECHNICAL.md](TECHNICAL.md#4-run-deploy--maintain-guide)**.
+
+## Testing & CI
+
+Every push and pull request to `main` is validated by [GitHub Actions CI](.github/workflows/ci.yml):
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo build --release --locked
+bash -n tools/setup_venv.sh deploy/cross-compile.sh
+python3 -m py_compile tools/send_test_event.py
+```
+
+## Documentation
+
+| Document | Contents |
+| :--- | :--- |
+| **[README.md](README.md)** | Project overview, quickstart, API reference, and deployment summary |
+| **[TECHNICAL.md](TECHNICAL.md)** | Architecture diagrams, run/deploy/maintain runbook, security model, and file-by-file implementation citations |
+| **[CHANGELOG.md](CHANGELOG.md)** | Release history following *Keep a Changelog* |
+
+## License
+
+Licensed under the **MIT License** — see [`Cargo.toml`](Cargo.toml).

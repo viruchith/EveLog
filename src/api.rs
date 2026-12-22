@@ -1,0 +1,115 @@
+use crate::auth::require_bearer_auth;
+use crate::models::{AcceptedResponse, ErrorResponse, HealthResponse, IncomingEvent, StoredEvent};
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub tx: mpsc::Sender<StoredEvent>,
+    pub auth_token: Arc<str>,
+    pub started_at: Instant,
+    pub queue_capacity: usize,
+}
+
+impl AppState {
+    pub fn new(tx: mpsc::Sender<StoredEvent>, auth_token: String, queue_capacity: usize) -> Self {
+        Self {
+            tx,
+            auth_token: Arc::from(auth_token),
+            started_at: Instant::now(),
+            queue_capacity,
+        }
+    }
+}
+
+pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
+    let protected_events = Router::new()
+        .route("/events", post(ingest_event))
+        .route_layer(DefaultBodyLimit::max(max_body_bytes))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer_auth,
+        ));
+
+    Router::new()
+        .route("/health", get(health_check))
+        .merge(protected_events)
+        .with_state(state)
+}
+
+async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        uptime_secs: state.started_at.elapsed().as_secs(),
+        queue_capacity: state.queue_capacity,
+    })
+}
+
+async fn ingest_event(
+    State(state): State<AppState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let bytes = match body {
+        Ok(b) => b,
+        Err(rejection) => {
+            let status = rejection.status();
+            let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                "payload too large".to_string()
+            } else {
+                rejection.body_text()
+            };
+            return (status, Json(ErrorResponse::new(message))).into_response();
+        }
+    };
+
+    let incoming: IncomingEvent = match serde_json::from_slice(&bytes) {
+        Ok(event) => event,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse::new(format!("invalid JSON payload: {err}"))),
+            )
+                .into_response();
+        }
+    };
+
+    if let Err(err) = incoming.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new(err.to_string())),
+        )
+            .into_response();
+    }
+
+    let stored = StoredEvent::from_incoming_now(incoming);
+    match state.tx.try_send(stored) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(AcceptedResponse::accepted())).into_response(),
+        Err(TrySendError::Full(_)) => {
+            tracing::warn!("writer queue full; returning 503 Service Unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorResponse::new("writer queue is full")),
+            )
+                .into_response()
+        }
+        Err(TrySendError::Closed(_)) => {
+            tracing::error!("writer queue closed; returning 503 Service Unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorResponse::new("writer unavailable")),
+            )
+                .into_response()
+        }
+    }
+}

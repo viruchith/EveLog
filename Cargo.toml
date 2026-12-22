@@ -1,0 +1,25 @@
+[package]
+name = "evelog"
+version = "0.1.0"
+edition = "2021"
+description = "EveLog — lightweight, device-agnostic HTTP event ingestion and rotating log daemon for DietPi and edge Linux"
+license = "MIT"
+repository = "https://github.com/viruchith/EveLog"
+keywords = ["logging", "iot", "esp32", "dietpi", "http"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "time", "signal", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+subtle = "2.6" # Constant-time token comparison
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"

@@ -1,0 +1,19 @@
+[Unit]
+Description=EveLog - Neutral Rust Event Logger Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dietpi
+Group=dietpi
+ExecStart=/usr/local/bin/evelog --config /home/dietpi/evelog/config.toml
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/dietpi/evelog/logs
+
+[Install]
+WantedBy=multi-user.target

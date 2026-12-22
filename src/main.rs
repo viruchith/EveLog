@@ -1,0 +1,180 @@
+use evelog::api::{build_router, AppState};
+use evelog::config::{Config, DEFAULT_CONFIG_PATH};
+use evelog::retention::run_retention_loop;
+use evelog::writer::WriterActor;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, watch};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run {
+        config_path: PathBuf,
+        explicit_path: bool,
+    },
+    Help,
+}
+
+fn parse_args<I>(args: I) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut config_path = PathBuf::from(DEFAULT_CONFIG_PATH);
+    let mut explicit_path = false;
+    let mut iter = args.into_iter().skip(1);
+
+    while let Some(arg) = iter.next() {
+        if arg == "--help" || arg == "-h" {
+            return Ok(CliAction::Help);
+        } else if arg == "--config" {
+            let value = iter
+                .next()
+                .ok_or_else(|| "missing path after --config".to_string())?;
+            config_path = PathBuf::from(value);
+            explicit_path = true;
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            if value.is_empty() {
+                return Err("empty path provided to --config=".to_string());
+            }
+            config_path = PathBuf::from(value);
+            explicit_path = true;
+        } else {
+            return Err(format!("unknown argument: {arg}"));
+        }
+    }
+
+    Ok(CliAction::Run {
+        config_path,
+        explicit_path,
+    })
+}
+
+fn print_usage() {
+    eprintln!(
+        "EveLog (evelog) {}\n\nUsage:\n  evelog [--config <path>]\n\nOptions:\n  --config <path>  Path to TOML config file (default: {DEFAULT_CONFIG_PATH})\n  -h, --help       Show this help message",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let (config_path, explicit_path) = match parse_args(std::env::args()) {
+        Ok(CliAction::Help) => {
+            print_usage();
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::Run {
+            config_path,
+            explicit_path,
+        }) => (config_path, explicit_path),
+        Err(err) => {
+            eprintln!("error: {err}");
+            print_usage();
+            return ExitCode::from(2);
+        }
+    };
+
+    let config = match Config::load(&config_path, explicit_path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(error = %err, "configuration error");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Err(err) = config.ensure_log_dir_writable() {
+        tracing::error!(error = %err, "storage initialization error");
+        return ExitCode::FAILURE;
+    }
+
+    let listener = match TcpListener::bind(&config.bind_addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            tracing::error!(bind_addr = %config.bind_addr, error = %err, "failed to bind TCP listener");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        config = ?config,
+        "starting EveLog"
+    );
+
+    let (tx, rx) = mpsc::channel(config.queue_capacity);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let writer_handle =
+        tokio::spawn(WriterActor::new(config.log_dir.clone(), config.csv_mirror_enabled, rx).run());
+
+    let retention_handle = tokio::spawn(run_retention_loop(
+        config.log_dir.clone(),
+        config.retention_days,
+        Duration::from_secs(config.prune_interval_secs),
+        shutdown_rx,
+    ));
+
+    let state = AppState::new(tx, config.auth_token, config.queue_capacity);
+    let app = build_router(state, config.max_body_bytes);
+
+    let serve_result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+
+    if let Err(err) = &serve_result {
+        tracing::error!(error = %err, "HTTP server exited with error");
+    }
+
+    // `app` (and its cloned `AppState` / `mpsc::Sender`) has been dropped by `axum::serve`,
+    // allowing the writer actor to drain all remaining queued events and flush to disk.
+    let _ = shutdown_tx.send(true);
+
+    if let Err(err) = writer_handle.await {
+        tracing::error!(error = %err, "writer task panicked");
+    }
+    if let Err(err) = retention_handle.await {
+        tracing::error!(error = %err, "retention task panicked");
+    }
+
+    if serve_result.is_err() {
+        return ExitCode::FAILURE;
+    }
+
+    tracing::info!("EveLog shutdown complete");
+    ExitCode::SUCCESS
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %err, "failed to install SIGINT handler");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("received SIGINT, shutting down gracefully"),
+        _ = terminate => tracing::info!("received SIGTERM, shutting down gracefully"),
+    }
+}

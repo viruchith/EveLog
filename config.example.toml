@@ -1,0 +1,29 @@
+# Example configuration for EveLog
+# Copy to config.toml and replace auth_token with a strong secret.
+# Any field may be overridden via EVELOG_* environment variables.
+
+# Socket address to listen on (ENV: EVELOG_BIND_ADDR)
+bind_addr = "0.0.0.0:8080"
+
+# Persistent directory for rotated JSONL and CSV logs (ENV: EVELOG_LOG_DIR)
+# Avoid /var/log or /tmp on DietPi RAMlog systems.
+log_dir = "/home/dietpi/evelog/logs"
+
+# Required non-empty Bearer token for POST /events (ENV: EVELOG_AUTH_TOKEN)
+# Generate one with: openssl rand -hex 32
+auth_token = "replace-with-a-long-random-secret-token"
+
+# Number of days to retain daily rotated files (ENV: EVELOG_RETENTION_DAYS)
+retention_days = 35
+
+# Bounded mpsc channel capacity between HTTP handlers and writer actor (ENV: EVELOG_QUEUE_CAPACITY)
+queue_capacity = 1024
+
+# Maximum allowed JSON request payload size in bytes (ENV: EVELOG_MAX_BODY_BYTES)
+max_body_bytes = 65536
+
+# Mirror events with type == "telemetry.env" to telemetry_YYYY-MM-DD.csv (ENV: EVELOG_CSV_MIRROR)
+csv_mirror_enabled = true
+
+# Interval in seconds between retention pruning passes (ENV: EVELOG_PRUNE_INTERVAL_SECS)
+prune_interval_secs = 3600
