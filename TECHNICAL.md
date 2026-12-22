@@ -221,7 +221,8 @@ ssh dietpi@<pi-ip> "
 
 | File | Purpose & Key Citations |
 | :--- | :--- |
-| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.1.0` (MIT, 2021 edition), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L9](Cargo.toml#L1-L9)), minimal runtime deps including `tokio` with `io-util` for `AsyncWriteExt` ([Cargo.toml#L11-L20](Cargo.toml#L11-L20)), and test deps (`tower`, `http-body-util`, `tempfile`) ([Cargo.toml#L22-L25](Cargo.toml#L22-L25)). |
+| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.1.0` (`GPL-3.0-only`, 2021 edition), author & homepage metadata (`Viruchith Ganesan`, `viruchith.com`, `contact@viruchith.com`), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L11](Cargo.toml#L1-L11)), minimal runtime deps including `tokio` with `io-util` for `AsyncWriteExt` ([Cargo.toml#L13-L22](Cargo.toml#L13-L22)), and test deps (`tower`, `http-body-util`, `tempfile`) ([Cargo.toml#L24-L27](Cargo.toml#L24-L27)). |
+| [LICENSE](LICENSE) | Verbatim GNU General Public License v3.0 text (`GPL-3.0-only`) ([LICENSE#L1-L674](LICENSE#L1-L674)). |
 | [config.example.toml](config.example.toml) | Documented TOML template covering all 8 config keys and corresponding `EVELOG_*` env overrides ([config.example.toml#L1-L29](config.example.toml#L1-L29)). |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | GitHub Actions workflow running `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, `cargo build --release --locked`, and shell/Python syntax checks on pushes and PRs to `main` ([.github/workflows/ci.yml#L1-L47](.github/workflows/ci.yml#L1-L47)). |
 

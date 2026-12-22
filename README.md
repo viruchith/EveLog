@@ -8,7 +8,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-ARMv7%20%7C%20DietPi%20%7C%20Linux-c51a4a?logo=raspberrypi)](deploy/cross-compile.sh)
 [![Version](https://img.shields.io/badge/Version-0.1.0-blue)](CHANGELOG.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](Cargo.toml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 [Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
 
@@ -230,6 +230,16 @@ python3 -m py_compile tools/send_test_event.py
 | **[TECHNICAL.md](TECHNICAL.md)** | Architecture diagrams, run/deploy/maintain runbook, security model, and file-by-file implementation citations |
 | **[CHANGELOG.md](CHANGELOG.md)** | Release history following *Keep a Changelog* |
 
-## License
+## Author & License
 
-Licensed under the **MIT License** — see [`Cargo.toml`](Cargo.toml).
+**EveLog** — Lightweight, device-agnostic HTTP event ingestion and rotating log daemon.  
+Copyright (C) 2026 **Viruchith Ganesan**
+
+- Website: [viruchith.com](https://viruchith.com)
+- Email: [contact@viruchith.com](mailto:contact@viruchith.com)
+
+This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License** as published by the Free Software Foundation, **version 3** of the License.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this program in [`LICENSE`](LICENSE). If not, see <https://www.gnu.org/licenses/>.

@@ -2,9 +2,11 @@
 name = "evelog"
 version = "0.1.0"
 edition = "2021"
+authors = ["Viruchith Ganesan <contact@viruchith.com>"]
 description = "EveLog — lightweight, device-agnostic HTTP event ingestion and rotating log daemon for DietPi and edge Linux"
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/viruchith/EveLog"
+homepage = "https://viruchith.com"
 keywords = ["logging", "iot", "esp32", "dietpi", "http"]
 categories = ["command-line-utilities", "web-programming::http-server"]
 

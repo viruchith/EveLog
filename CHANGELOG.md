@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Changed license from MIT to **GNU General Public License v3.0** (`GPL-3.0-only`) and added verbatim [LICENSE](LICENSE) file with author/copyright metadata (Viruchith Ganesan, <https://viruchith.com>, <contact@viruchith.com>).
 - Renamed project to **EveLog** (Cargo crate/binary `evelog`, `EVELOG_*` environment variables, `/home/dietpi/evelog/*` paths, and `deploy/evelog.service`).
 - Enhanced [README.md](README.md) with GitHub badges, SEO metadata, feature summary, API table, and cross-links.
 - Expanded [TECHNICAL.md](TECHNICAL.md) with Mermaid architecture/sequence diagrams, run/deploy/maintain runbook, and file-by-file implementation citations.
