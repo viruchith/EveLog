@@ -64,6 +64,7 @@ async fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    // nosemgrep: rust.lang.security.args.args -- parse_args skips argv[0] and only parses --config/--help.
     let (config_path, explicit_path) = match parse_args(std::env::args()) {
         Ok(CliAction::Help) => {
             print_usage();
@@ -120,7 +121,8 @@ async fn main() -> ExitCode {
         shutdown_rx,
     ));
 
-    let state = AppState::new(tx, config.auth_token, config.queue_capacity);
+    let auth_tokens = config.resolved_auth_tokens();
+    let state = AppState::with_tokens(tx, auth_tokens, config.queue_capacity);
     let app = build_router(state, config.max_body_bytes);
 
     let serve_result = axum::serve(listener, app)

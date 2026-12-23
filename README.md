@@ -7,7 +7,7 @@
 [![CI](https://github.com/viruchith/EveLog/actions/workflows/ci.yml/badge.svg)](https://github.com/viruchith/EveLog/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-ARMv7%20%7C%20DietPi%20%7C%20Linux-c51a4a?logo=raspberrypi)](deploy/cross-compile.sh)
-[![Version](https://img.shields.io/badge/Version-0.1.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.2.0-blue)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 [Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
@@ -82,12 +82,28 @@ EveLog loads settings from a TOML file (`--config <path>`, defaulting to `./conf
 | :--- | :--- | :--- | :--- | :--- |
 | `bind_addr` | `String` | `"0.0.0.0:8080"` | `EVELOG_BIND_ADDR` | TCP listen address |
 | `log_dir` | `PathBuf` | `"/home/dietpi/evelog/logs"` | `EVELOG_LOG_DIR` | Persistent directory for JSONL/CSV logs |
-| `auth_token` | `String` | *(required, non-empty)* | `EVELOG_AUTH_TOKEN` | Bearer token for `POST /events` |
+| `auth_token` | `String` | `""` *(optional if `auth_tokens` set)* | `EVELOG_AUTH_TOKEN` | Single shared Bearer token for `POST /events` |
+| `auth_tokens` | `Table` | `{}` *(optional if `auth_token` set)* | `EVELOG_AUTH_TOKENS` | Named per-client Bearer tokens (`label = "token"`; env: `l1=t1,l2=t2`), **not** bound to `device` |
 | `retention_days` | `u64` | `35` | `EVELOG_RETENTION_DAYS` | Days to retain daily rotated log files |
 | `queue_capacity` | `usize` | `1024` | `EVELOG_QUEUE_CAPACITY` | Bounded `mpsc` channel capacity |
 | `max_body_bytes` | `usize` | `65536` | `EVELOG_MAX_BODY_BYTES` | Maximum JSON payload size (bytes) |
 | `csv_mirror_enabled` | `bool` | `true` | `EVELOG_CSV_MIRROR` | Mirror `telemetry.env` events to CSV |
 | `prune_interval_secs` | `u64` | `3600` | `EVELOG_PRUNE_INTERVAL_SECS` | Interval between retention passes |
+
+### Per-Client / Per-Device Tokens (Unbound)
+
+Use `[auth_tokens]` to give each client its own independent Bearer token so you can rotate or revoke a single client without updating every other client. Tokens are **not** bound to the JSON payload's `device` field — any valid configured token authenticates the request:
+
+```toml
+# Omit `auth_token` to allow only the named tokens below,
+# or keep both during migration.
+[auth_tokens]
+esp32-door-01 = "replace-with-openssl-rand-hex-32"
+esp32-dht-01  = "replace-with-another-openssl-rand-hex-32"
+mac-cli       = "replace-with-another-openssl-rand-hex-32"
+```
+
+Duplicate token values are rejected at startup, and the label `"default"` is reserved whenever `auth_token` is set.
 
 ## API Reference
 
@@ -102,7 +118,7 @@ curl -s http://127.0.0.1:8080/health | jq
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uptime_secs": 42,
   "queue_capacity": 1024
 }

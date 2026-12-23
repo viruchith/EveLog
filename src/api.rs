@@ -1,8 +1,9 @@
-use crate::auth::require_bearer_auth;
+use crate::auth::{require_bearer_auth, AuthenticatedClient, ClientToken};
+use crate::config::DEFAULT_TOKEN_LABEL;
 use crate::models::{AcceptedResponse, ErrorResponse, HealthResponse, IncomingEvent, StoredEvent};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -16,16 +17,28 @@ use tokio::sync::mpsc::error::TrySendError;
 #[derive(Clone)]
 pub struct AppState {
     pub tx: mpsc::Sender<StoredEvent>,
-    pub auth_token: Arc<str>,
+    pub auth_tokens: Arc<[ClientToken]>,
     pub started_at: Instant,
     pub queue_capacity: usize,
 }
 
 impl AppState {
     pub fn new(tx: mpsc::Sender<StoredEvent>, auth_token: String, queue_capacity: usize) -> Self {
+        Self::with_tokens(
+            tx,
+            vec![ClientToken::new(DEFAULT_TOKEN_LABEL, auth_token)],
+            queue_capacity,
+        )
+    }
+
+    pub fn with_tokens(
+        tx: mpsc::Sender<StoredEvent>,
+        auth_tokens: Vec<ClientToken>,
+        queue_capacity: usize,
+    ) -> Self {
         Self {
             tx,
-            auth_token: Arc::from(auth_token),
+            auth_tokens: Arc::from(auth_tokens),
             started_at: Instant::now(),
             queue_capacity,
         }
@@ -58,6 +71,7 @@ async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
 
 async fn ingest_event(
     State(state): State<AppState>,
+    client: Option<Extension<AuthenticatedClient>>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let bytes = match body {
@@ -92,9 +106,17 @@ async fn ingest_event(
             .into_response();
     }
 
+    let client_label = client
+        .as_ref()
+        .map(|Extension(AuthenticatedClient(label))| label.as_str())
+        .unwrap_or("unknown");
+
     let stored = StoredEvent::from_incoming_now(incoming);
     match state.tx.try_send(stored) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(AcceptedResponse::accepted())).into_response(),
+        Ok(()) => {
+            tracing::debug!(client = client_label, "accepted event");
+            (StatusCode::ACCEPTED, Json(AcceptedResponse::accepted())).into_response()
+        }
         Err(TrySendError::Full(_)) => {
             tracing::warn!("writer queue full; returning 503 Service Unavailable");
             (

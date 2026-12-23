@@ -62,6 +62,7 @@ pub fn prune_expired_logs(
         }
     };
 
+    // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- log_dir is operator-configured and only strictly dated regular files are deleted.
     for entry_result in fs::read_dir(log_dir)? {
         let entry = entry_result?;
         let file_type = entry.file_type()?;

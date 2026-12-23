@@ -1,5 +1,6 @@
+use crate::auth::ClientToken;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ pub const DEFAULT_QUEUE_CAPACITY: usize = 1024;
 pub const DEFAULT_MAX_BODY_BYTES: usize = 65_536;
 pub const DEFAULT_CSV_MIRROR_ENABLED: bool = true;
 pub const DEFAULT_PRUNE_INTERVAL_SECS: u64 = 3600;
+pub const DEFAULT_TOKEN_LABEL: &str = "default";
 
 #[derive(Clone, Deserialize)]
 pub struct Config {
@@ -21,6 +23,8 @@ pub struct Config {
     pub log_dir: PathBuf,
     #[serde(default)]
     pub auth_token: String,
+    #[serde(default)]
+    pub auth_tokens: BTreeMap<String, String>,
     #[serde(default = "default_retention_days")]
     pub retention_days: u64,
     #[serde(default = "default_queue_capacity")]
@@ -39,6 +43,7 @@ impl Default for Config {
             bind_addr: default_bind_addr(),
             log_dir: default_log_dir(),
             auth_token: String::new(),
+            auth_tokens: BTreeMap::new(),
             retention_days: default_retention_days(),
             queue_capacity: default_queue_capacity(),
             max_body_bytes: default_max_body_bytes(),
@@ -48,13 +53,27 @@ impl Default for Config {
     }
 }
 
-/// Custom `Debug` implementation that redacts `auth_token` so secrets are never logged.
+/// Custom `Debug` implementation that redacts all token values so secrets are never logged.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_tokens: BTreeMap<&str, &str> = self
+            .auth_tokens
+            .keys()
+            .map(|label| (label.as_str(), "<redacted>"))
+            .collect();
+
         f.debug_struct("Config")
             .field("bind_addr", &self.bind_addr)
             .field("log_dir", &self.log_dir)
-            .field("auth_token", &"<redacted>")
+            .field(
+                "auth_token",
+                &if self.auth_token.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("auth_tokens", &redacted_tokens)
             .field("retention_days", &self.retention_days)
             .field("queue_capacity", &self.queue_capacity)
             .field("max_body_bytes", &self.max_body_bytes)
@@ -156,6 +175,9 @@ impl Config {
         if let Some(val) = env.get("EVELOG_AUTH_TOKEN") {
             self.auth_token = val.clone();
         }
+        if let Some(val) = env.get("EVELOG_AUTH_TOKENS") {
+            self.auth_tokens = parse_env_auth_tokens(val)?;
+        }
         if let Some(val) = env.get("EVELOG_RETENTION_DAYS") {
             self.retention_days = parse_env_u64("EVELOG_RETENTION_DAYS", val)?;
         }
@@ -174,13 +196,62 @@ impl Config {
         Ok(())
     }
 
+    /// Resolve the configured single `auth_token` and named `[auth_tokens]` map into a flat list.
+    pub fn resolved_auth_tokens(&self) -> Vec<ClientToken> {
+        let mut tokens =
+            Vec::with_capacity(usize::from(!self.auth_token.is_empty()) + self.auth_tokens.len());
+        if !self.auth_token.is_empty() {
+            tokens.push(ClientToken::new(DEFAULT_TOKEN_LABEL, &self.auth_token));
+        }
+        for (label, token) in &self.auth_tokens {
+            tokens.push(ClientToken::new(label, token));
+        }
+        tokens
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.auth_token.trim().is_empty() {
+        let has_legacy_token = !self.auth_token.is_empty();
+        if has_legacy_token && self.auth_token.trim().is_empty() {
             return Err(ConfigError(
-                "auth_token is required and must be non-empty (set in config.toml or EVELOG_AUTH_TOKEN)"
+                "auth_token must not be blank or whitespace-only".to_string(),
+            ));
+        }
+
+        if !has_legacy_token && self.auth_tokens.is_empty() {
+            return Err(ConfigError(
+                "at least one auth token is required (set auth_token, [auth_tokens], EVELOG_AUTH_TOKEN, or EVELOG_AUTH_TOKENS)"
                     .to_string(),
             ));
         }
+
+        let mut seen_tokens = HashSet::new();
+        if has_legacy_token {
+            seen_tokens.insert(self.auth_token.as_str());
+        }
+
+        for (label, token) in &self.auth_tokens {
+            if label.trim().is_empty() {
+                return Err(ConfigError(
+                    "auth_tokens labels must be non-empty".to_string(),
+                ));
+            }
+            if has_legacy_token && label == DEFAULT_TOKEN_LABEL {
+                return Err(ConfigError(format!(
+                    "auth_tokens label '{DEFAULT_TOKEN_LABEL}' conflicts with auth_token; rename the label or unset auth_token"
+                )));
+            }
+            if token.trim().is_empty() {
+                return Err(ConfigError(format!(
+                    "auth_tokens entry '{label}' must have a non-empty token"
+                )));
+            }
+            if !seen_tokens.insert(token.as_str()) {
+                return Err(ConfigError(format!(
+                    "duplicate token value configured for auth_tokens entry '{label}'"
+                )));
+            }
+        }
+
         if self.bind_addr.trim().is_empty() {
             return Err(ConfigError("bind_addr must not be empty".to_string()));
         }
@@ -233,6 +304,36 @@ impl Config {
     }
 }
 
+fn parse_env_auth_tokens(raw: &str) -> Result<BTreeMap<String, String>, ConfigError> {
+    let mut map = BTreeMap::new();
+    if raw.trim().is_empty() {
+        return Ok(map);
+    }
+
+    for entry in raw.split(',') {
+        let Some((label_raw, token_raw)) = entry.split_once('=') else {
+            return Err(ConfigError(
+                "invalid EVELOG_AUTH_TOKENS entry: expected comma-separated 'label=token' pairs"
+                    .to_string(),
+            ));
+        };
+        let label = label_raw.trim();
+        let token = token_raw.trim();
+        if label.is_empty() || token.is_empty() {
+            return Err(ConfigError(
+                "invalid EVELOG_AUTH_TOKENS entry: label and token must be non-empty".to_string(),
+            ));
+        }
+        if map.insert(label.to_string(), token.to_string()).is_some() {
+            return Err(ConfigError(format!(
+                "duplicate label '{label}' in EVELOG_AUTH_TOKENS"
+            )));
+        }
+    }
+
+    Ok(map)
+}
+
 fn parse_env_u64(key: &str, raw: &str) -> Result<u64, ConfigError> {
     raw.trim()
         .parse::<u64>()
@@ -269,7 +370,7 @@ mod tests {
         writeln!(file, "bind_addr = \"127.0.0.1:9090\"").unwrap();
 
         let err = Config::load_with_env(&path, true, &HashMap::new()).unwrap_err();
-        assert!(err.0.contains("auth_token"), "unexpected error: {err}");
+        assert!(err.0.contains("auth token"), "unexpected error: {err}");
     }
 
     #[test]
@@ -294,11 +395,99 @@ mod tests {
         assert_eq!(cfg.bind_addr, "0.0.0.0:8080");
         assert_eq!(cfg.log_dir, PathBuf::from("/home/dietpi/evelog/logs"));
         assert_eq!(cfg.auth_token, "secret-123");
+        assert!(cfg.auth_tokens.is_empty());
         assert_eq!(cfg.retention_days, 35);
         assert_eq!(cfg.queue_capacity, 1024);
         assert_eq!(cfg.max_body_bytes, 65_536);
         assert!(cfg.csv_mirror_enabled);
         assert_eq!(cfg.prune_interval_secs, 3600);
+    }
+
+    #[test]
+    fn auth_tokens_only_config_succeeds() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"
+[auth_tokens]
+esp32-door-01 = "door-secret"
+esp32-dht-01 = "dht-secret"
+"#
+        )
+        .unwrap();
+
+        let cfg = Config::load_with_env(&path, true, &HashMap::new()).unwrap();
+        assert!(cfg.auth_token.is_empty());
+        assert_eq!(cfg.resolved_auth_tokens().len(), 2);
+    }
+
+    #[test]
+    fn combined_auth_token_and_auth_tokens_succeeds() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"
+auth_token = "legacy-secret"
+
+[auth_tokens]
+cli = "cli-secret"
+"#
+        )
+        .unwrap();
+
+        let cfg = Config::load_with_env(&path, true, &HashMap::new()).unwrap();
+        let resolved = cfg.resolved_auth_tokens();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].label, "default");
+        assert_eq!(resolved[1].label, "cli");
+    }
+
+    #[test]
+    fn auth_tokens_empty_label_or_token_fails() {
+        let cfg_empty_label = Config {
+            auth_tokens: BTreeMap::from([("   ".to_string(), "tok".to_string())]),
+            ..Config::default()
+        };
+        assert!(cfg_empty_label.validate().is_err());
+
+        let cfg_empty_token = Config {
+            auth_tokens: BTreeMap::from([("door".to_string(), "  ".to_string())]),
+            ..Config::default()
+        };
+        assert!(cfg_empty_token.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_auth_tokens_fail() {
+        let dup_in_map = Config {
+            auth_tokens: BTreeMap::from([
+                ("client-a".to_string(), "same-secret".to_string()),
+                ("client-b".to_string(), "same-secret".to_string()),
+            ]),
+            ..Config::default()
+        };
+        assert!(dup_in_map.validate().is_err());
+
+        let dup_with_legacy = Config {
+            auth_token: "shared-secret".to_string(),
+            auth_tokens: BTreeMap::from([("client-a".to_string(), "shared-secret".to_string())]),
+            ..Config::default()
+        };
+        assert!(dup_with_legacy.validate().is_err());
+    }
+
+    #[test]
+    fn default_label_conflict_fails() {
+        let cfg = Config {
+            auth_token: "legacy-secret".to_string(),
+            auth_tokens: BTreeMap::from([("default".to_string(), "other-secret".to_string())]),
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_err());
     }
 
     #[test]
@@ -343,6 +532,41 @@ prune_interval_secs = 60
     }
 
     #[test]
+    fn env_auth_tokens_overrides_toml() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"
+[auth_tokens]
+old-client = "old-secret"
+"#
+        )
+        .unwrap();
+
+        let mut env = HashMap::new();
+        env.insert(
+            "EVELOG_AUTH_TOKENS".to_string(),
+            "esp32-a=tok=a, esp32-b=tok-b".to_string(),
+        );
+
+        let cfg = Config::load_with_env(&path, true, &env).unwrap();
+        assert_eq!(cfg.auth_tokens.len(), 2);
+        assert_eq!(cfg.auth_tokens.get("esp32-a").unwrap(), "tok=a");
+        assert_eq!(cfg.auth_tokens.get("esp32-b").unwrap(), "tok-b");
+        assert!(!cfg.auth_tokens.contains_key("old-client"));
+    }
+
+    #[test]
+    fn invalid_env_auth_tokens_fails() {
+        assert!(parse_env_auth_tokens("missing-equals").is_err());
+        assert!(parse_env_auth_tokens("label=").is_err());
+        assert!(parse_env_auth_tokens("=secret").is_err());
+        assert!(parse_env_auth_tokens("a=1,a=2").is_err());
+    }
+
+    #[test]
     fn explicit_missing_file_fails() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("does-not-exist.toml");
@@ -350,13 +574,19 @@ prune_interval_secs = 60
     }
 
     #[test]
-    fn debug_redacts_auth_token() {
+    fn debug_redacts_auth_token_and_auth_tokens() {
         let cfg = Config {
             auth_token: "super-secret-value".to_string(),
+            auth_tokens: BTreeMap::from([(
+                "esp32-door-01".to_string(),
+                "super-secret-door".to_string(),
+            )]),
             ..Config::default()
         };
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("super-secret-value"));
+        assert!(!rendered.contains("super-secret-door"));
+        assert!(rendered.contains("esp32-door-01"));
         assert!(rendered.contains("<redacted>"));
     }
 

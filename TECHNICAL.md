@@ -76,23 +76,23 @@ sequenceDiagram
 
 ## 2. Concurrency, Backpressure & Shutdown
 
-- **Non-blocking ingestion:** `ingest_event` calls `state.tx.try_send(stored)` instead of `.send().await` ([src/api.rs#L94-L114](src/api.rs#L94-L114)). Under SD card stalls or traffic bursts, Tokio worker threads never block and memory remains strictly bounded by `queue_capacity * size_of::<StoredEvent>()`.
+- **Non-blocking ingestion:** `ingest_event` calls `state.tx.try_send(stored)` instead of `.send().await` ([src/api.rs#L112-L136](src/api.rs#L112-L136)). Under SD card stalls or traffic bursts, Tokio worker threads never block and memory remains strictly bounded by `queue_capacity * size_of::<StoredEvent>()`.
 - **Single-writer ordering:** Only `WriterActor` holds write handles to `events_YYYY-MM-DD.jsonl` and `telemetry_YYYY-MM-DD.csv` ([src/writer.rs#L20-L26](src/writer.rs#L20-L26)), preventing interleaved or torn lines.
 - **Fault recovery:** If a write fails (e.g., transient I/O error), `WriterActor::run` logs the error and clears cached handles so subsequent events reopen files cleanly ([src/writer.rs#L46-L57](src/writer.rs#L46-L57)).
 - **Graceful shutdown sequence:**
-  1. `shutdown_signal()` awaits `SIGINT` or Unix `SIGTERM` ([src/main.rs#L153-L180](src/main.rs#L153-L180)).
-  2. `axum::serve(...).with_graceful_shutdown(...)` stops accepting new connections and finishes active handlers ([src/main.rs#L126-L128](src/main.rs#L126-L128)).
+  1. `shutdown_signal()` awaits `SIGINT` or Unix `SIGTERM` ([src/main.rs#L155-L182](src/main.rs#L155-L182)).
+  2. `axum::serve(...).with_graceful_shutdown(...)` stops accepting new connections and finishes active handlers ([src/main.rs#L128-L130](src/main.rs#L128-L130)).
   3. Dropping the router drops the last `mpsc::Sender<StoredEvent>`, closing the channel.
   4. `WriterActor::run` drains every buffered event until `recv()` returns `None`, flushes both file handles, and exits ([src/writer.rs#L45-L76](src/writer.rs#L45-L76)).
-  5. `shutdown_tx.send(true)` immediately wakes `run_retention_loop` via `tokio::sync::watch` ([src/main.rs#L136](src/main.rs#L136), [src/retention.rs#L118-L127](src/retention.rs#L118-L127)).
-  6. `main()` awaits both background task handles before returning `ExitCode::SUCCESS` ([src/main.rs#L138-L150](src/main.rs#L138-L150)).
+  5. `shutdown_tx.send(true)` immediately wakes `run_retention_loop` via `tokio::sync::watch` ([src/main.rs#L138](src/main.rs#L138), [src/retention.rs#L119-L128](src/retention.rs#L119-L128)).
+  6. `main()` awaits both background task handles before returning `ExitCode::SUCCESS` ([src/main.rs#L140-L152](src/main.rs#L140-L152)).
 
 ---
 
 ## 3. Storage, Rotation, Retention & Security
 
 ### RAMlog Avoidance (DietPi)
-DietPi commonly mounts `/var/log` and `/tmp` in RAM (`tmpfs`). Writing event history there causes silent loss on reboot or power cut. EveLog defaults `log_dir` to `/home/dietpi/evelog/logs` ([src/config.rs#L9](src/config.rs#L9)), creates it with `create_dir_all`, and verifies writability via a temporary probe file before binding the TCP listener ([src/config.rs#L211-L233](src/config.rs#L211-L233)).
+DietPi commonly mounts `/var/log` and `/tmp` in RAM (`tmpfs`). Writing event history there causes silent loss on reboot or power cut. EveLog defaults `log_dir` to `/home/dietpi/evelog/logs` ([src/config.rs#L10](src/config.rs#L10)), creates it with `create_dir_all`, and verifies writability via a temporary probe file before binding the TCP listener ([src/config.rs#L282-L304](src/config.rs#L282-L304)).
 
 ### Daily Rotation & CSV Mirroring
 - Active day (`YYYY-MM-DD`) is parsed from `event.received_at_local` (falling back to `Local::now()`), keeping pre-midnight events in the day file matching their receipt timestamp ([src/writer.rs#L117-L125](src/writer.rs#L117-L125)).
@@ -100,15 +100,16 @@ DietPi commonly mounts `/var/log` and `/tmp` in RAM (`tmpfs`). Writing event his
 - When `csv_mirror_enabled` is `true` and `event.event_type == "telemetry.env"`, EveLog also appends an RFC 4180-escaped row (`timestamp,device,temp_c,humidity_pct`) to `telemetry_YYYY-MM-DD.csv`, emitting the header only when the file length is `0` ([src/writer.rs#L152-L211](src/writer.rs#L152-L211)).
 
 ### Filename-Based Retention
-- Runs once immediately on startup and every `prune_interval_secs` thereafter ([src/retention.rs#L109-L128](src/retention.rs#L109-L128)).
+- Runs once immediately on startup and every `prune_interval_secs` thereafter ([src/retention.rs#L110-L129](src/retention.rs#L110-L129)).
 - Matches **only** `events_YYYY-MM-DD.jsonl` and `telemetry_YYYY-MM-DD.csv` with strict 10-byte ASCII `YYYY-MM-DD` validation ([src/retention.rs#L20-L42](src/retention.rs#L20-L42)).
-- Compares parsed filename dates strictly (`file_date < today - retention_days`), never `mtime`, and ignores directories and unrelated files ([src/retention.rs#L47-L92](src/retention.rs#L47-L92)).
+- Compares parsed filename dates strictly (`file_date < today - retention_days`), never `mtime`, and ignores directories and unrelated files ([src/retention.rs#L47-L93](src/retention.rs#L47-L93)).
 - Uses checked date arithmetic so very large `retention_days` values cannot overflow or panic ([src/retention.rs#L54-L63](src/retention.rs#L54-L63)).
 
 ### Security Controls
-- Exact `"Bearer "` prefix matching and constant-time comparison with `subtle::ConstantTimeEq` ([src/auth.rs#L10-L27](src/auth.rs#L10-L27)).
-- Middleware executes *outside* `DefaultBodyLimit` so unauthenticated requests are rejected with `401` before reading bodies ([src/api.rs#L35-L42](src/api.rs#L35-L42)).
-- Token values are never logged; `Config`'s custom `Debug` impl prints `"<redacted>"` ([src/config.rs#L52-L65](src/config.rs#L52-L65)).
+- Exact `"Bearer "` prefix matching and constant-time comparison with `subtle::ConstantTimeEq` across every configured token without early exit ([src/auth.rs#L44-L72](src/auth.rs#L44-L72)).
+- Supports single `auth_token` and/or named `[auth_tokens]` (`EVELOG_AUTH_TOKENS`) with **no binding** to the JSON payload's `device` field, enabling independent per-client rotation and revocation ([src/config.rs#L24-L27](src/config.rs#L24-L27), [src/config.rs#L204-L216](src/config.rs#L204-L216)).
+- Middleware executes *outside* `DefaultBodyLimit` so unauthenticated requests are rejected with `401` before reading bodies ([src/api.rs#L48-L61](src/api.rs#L48-L61)).
+- Token values are never logged; `ClientToken` and `Config` implement custom `Debug` formatters printing `"<redacted>"` ([src/auth.rs#L30-L37](src/auth.rs#L30-L37), [src/config.rs#L57-L84](src/config.rs#L57-L84)).
 - Hardened `systemd` unit runs unprivileged as `dietpi`, with `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, and write access restricted to `ReadWritePaths=/home/dietpi/evelog/logs` ([deploy/evelog.service#L6-L16](deploy/evelog.service#L6-L16)).
 
 ---
@@ -221,10 +222,10 @@ ssh dietpi@<pi-ip> "
 
 | File | Purpose & Key Citations |
 | :--- | :--- |
-| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.1.0` (`GPL-3.0-only`, 2021 edition), author & homepage metadata (`Viruchith Ganesan`, `viruchith.com`, `contact@viruchith.com`), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L11](Cargo.toml#L1-L11)), minimal runtime deps including `tokio` with `io-util` for `AsyncWriteExt` ([Cargo.toml#L13-L22](Cargo.toml#L13-L22)), and test deps (`tower`, `http-body-util`, `tempfile`) ([Cargo.toml#L24-L27](Cargo.toml#L24-L27)). |
+| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.2.0` (`GPL-3.0-only`, 2021 edition), author & homepage metadata (`Viruchith Ganesan`, `viruchith.com`, `contact@viruchith.com`), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L11](Cargo.toml#L1-L11)), minimal runtime deps including `tokio` with `io-util` for `AsyncWriteExt` ([Cargo.toml#L13-L22](Cargo.toml#L13-L22)), and test deps (`tower`, `http-body-util`, `tempfile`) ([Cargo.toml#L24-L27](Cargo.toml#L24-L27)). |
 | [LICENSE](LICENSE) | Verbatim GNU General Public License v3.0 text (`GPL-3.0-only`) ([LICENSE#L1-L674](LICENSE#L1-L674)). |
-| [config.example.toml](config.example.toml) | Documented TOML template covering all 8 config keys and corresponding `EVELOG_*` env overrides ([config.example.toml#L1-L29](config.example.toml#L1-L29)). |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | GitHub Actions workflow running `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, `cargo build --release --locked`, and shell/Python syntax checks on pushes and PRs to `main` ([.github/workflows/ci.yml#L1-L47](.github/workflows/ci.yml#L1-L47)). |
+| [config.example.toml](config.example.toml) | Documented TOML template covering all 9 config keys (including commented `[auth_tokens]`) and corresponding `EVELOG_*` env overrides ([config.example.toml#L1-L40](config.example.toml#L1-L40)). |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | GitHub Actions workflow using SHA-pinned actions to run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, `cargo build --release --locked`, shell/Python syntax checks, and Semgrep static analysis (`--error --metrics=off`) ([.github/workflows/ci.yml#L1-L73](.github/workflows/ci.yml#L1-L73)). |
 
 ### Library & Binary Sources (`src/`)
 
@@ -232,13 +233,14 @@ ssh dietpi@<pi-ip> "
 Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library modules ([src/lib.rs#L1-L6](src/lib.rs#L1-L6)) so integration tests in `tests/` can construct routers and actors directly without spawning subprocesses.
 
 #### [src/config.rs](src/config.rs)
-- Defaults and constants: `DEFAULT_CONFIG_PATH`, `DEFAULT_BIND_ADDR`, `DEFAULT_LOG_DIR` (`/home/dietpi/evelog/logs`), `DEFAULT_RETENTION_DAYS` (`35`), `DEFAULT_QUEUE_CAPACITY` (`1024`), `DEFAULT_MAX_BODY_BYTES` (`65_536`), `DEFAULT_CSV_MIRROR_ENABLED` (`true`), `DEFAULT_PRUNE_INTERVAL_SECS` (`3600`) ([src/config.rs#L7-L14](src/config.rs#L7-L14)).
-- `Config` struct with `serde` defaults ([src/config.rs#L17-L34](src/config.rs#L17-L34)), `Default` impl ([src/config.rs#L36-L49](src/config.rs#L36-L49)), and redacted `Debug` impl hiding `auth_token` ([src/config.rs#L52-L65](src/config.rs#L52-L65)).
-- `Config::load` / `load_with_env`: distinguishes explicit `--config` (missing file is an error) from default `config.toml` (missing file falls back to defaults + env overrides) ([src/config.rs#L112-L148](src/config.rs#L112-L148)).
-- `apply_env_overrides`: parses all 8 `EVELOG_*` variables with typed integer/boolean helpers ([src/config.rs#L150-L176](src/config.rs#L150-L176), [src/config.rs#L236-L256](src/config.rs#L236-L256)).
-- `validate`: rejects blank `auth_token`, `bind_addr`, `log_dir`, or zero-valued capacities/intervals ([src/config.rs#L178-L208](src/config.rs#L178-L208)).
-- `ensure_log_dir_writable`: creates `log_dir` and creates/removes `.evelog-write-probe-<pid>` ([src/config.rs#L211-L233](src/config.rs#L211-L233)).
-- Unit tests covering missing/empty tokens, defaults, env overrides, explicit missing file, secret redaction, and directory creation ([src/config.rs#L258-L375](src/config.rs#L258-L375)).
+- Defaults and constants: `DEFAULT_CONFIG_PATH`, `DEFAULT_BIND_ADDR`, `DEFAULT_LOG_DIR` (`/home/dietpi/evelog/logs`), `DEFAULT_RETENTION_DAYS` (`35`), `DEFAULT_QUEUE_CAPACITY` (`1024`), `DEFAULT_MAX_BODY_BYTES` (`65_536`), `DEFAULT_CSV_MIRROR_ENABLED` (`true`), `DEFAULT_PRUNE_INTERVAL_SECS` (`3600`), `DEFAULT_TOKEN_LABEL` (`"default"`) ([src/config.rs#L8-L16](src/config.rs#L8-L16)).
+- `Config` struct with `serde` defaults including `auth_token` and `auth_tokens: BTreeMap<String, String>` ([src/config.rs#L19-L38](src/config.rs#L19-L38)), `Default` impl ([src/config.rs#L40-L54](src/config.rs#L40-L54)), and redacted `Debug` impl hiding all token values while showing configured labels ([src/config.rs#L57-L84](src/config.rs#L57-L84)).
+- `Config::load` / `load_with_env`: distinguishes explicit `--config` (missing file is an error) from default `config.toml` (missing file falls back to defaults + env overrides) ([src/config.rs#L131-L167](src/config.rs#L131-L167)).
+- `apply_env_overrides`: parses all 9 `EVELOG_*` variables including comma-separated `EVELOG_AUTH_TOKENS` (`label=token`) ([src/config.rs#L169-L201](src/config.rs#L169-L201), [src/config.rs#L307-L357](src/config.rs#L307-L357)).
+- `resolved_auth_tokens`: flattens `auth_token` (as `"default"`) and `[auth_tokens]` entries into `Vec<ClientToken>` ([src/config.rs#L204-L216](src/config.rs#L204-L216)).
+- `validate`: requires at least one token, rejects blank labels/tokens, duplicate token values, `"default"` label conflicts, or zero-valued capacities/intervals ([src/config.rs#L218-L279](src/config.rs#L218-L279)).
+- `ensure_log_dir_writable`: creates `log_dir` and creates/removes `.evelog-write-probe-<pid>` ([src/config.rs#L282-L304](src/config.rs#L282-L304)).
+- 14 unit tests covering single/multi/combined tokens, duplicates, `"default"` conflicts, env overrides, secret redaction, explicit missing file, and directory creation ([src/config.rs#L359-L605](src/config.rs#L359-L605)).
 
 #### [src/models.rs](src/models.rs)
 - Constants: `MAX_IDENTIFIER_LEN = 64` and `TELEMETRY_EVENT_TYPE = "telemetry.env"` ([src/models.rs#L6-L7](src/models.rs#L6-L7)).
@@ -250,16 +252,18 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 - Unit tests verifying defaults, full deserialization, missing/invalid fields, length bounds, and RFC 3339 formatting ([src/models.rs#L144-L251](src/models.rs#L144-L251)).
 
 #### [src/auth.rs](src/auth.rs)
-- `extract_bearer_token`: requires exact `"Bearer "` prefix and non-empty token ([src/auth.rs#L10-L19](src/auth.rs#L10-L19)).
-- `verify_token`: rejects empty expected tokens and compares bytes with `subtle::ConstantTimeEq` ([src/auth.rs#L22-L27](src/auth.rs#L22-L27)).
-- `require_bearer_auth`: Axum middleware returning JSON `401 Unauthorized` without logging token values ([src/auth.rs#L32-L54](src/auth.rs#L32-L54)).
-- Unit tests for exact match, wrong token, missing/wrong prefix, and empty expected token ([src/auth.rs#L56-L87](src/auth.rs#L56-L87)).
+- `ClientToken` (with redacted `Debug` impl) and `AuthenticatedClient` request extension ([src/auth.rs#L15-L41](src/auth.rs#L15-L41)).
+- `extract_bearer_token`: requires exact `"Bearer "` prefix and non-empty token ([src/auth.rs#L44-L50](src/auth.rs#L44-L50)).
+- `verify_token`: rejects empty expected tokens and compares bytes with `subtle::ConstantTimeEq` ([src/auth.rs#L53-L58](src/auth.rs#L53-L58)).
+- `match_token`: evaluates every configured token without early exit and returns the matched label regardless of payload `device` ([src/auth.rs#L63-L72](src/auth.rs#L63-L72)).
+- `require_bearer_auth`: Axum middleware attaching `AuthenticatedClient` on match or returning JSON `401 Unauthorized` without logging token values ([src/auth.rs#L78-L102](src/auth.rs#L78-L102)).
+- 8 unit tests for exact match, wrong token, missing/wrong prefix, empty expected token, unbound multi-token matching, unknown tokens, empty list, and debug redaction ([src/auth.rs#L104-L169](src/auth.rs#L104-L169)).
 
 #### [src/api.rs](src/api.rs)
-- `AppState`: holds cloned `mpsc::Sender<StoredEvent>`, `Arc<str>` auth token, start `Instant`, and `queue_capacity` ([src/api.rs#L17-L33](src/api.rs#L17-L33)).
-- `build_router`: exposes unauthenticated `GET /health` and layers `DefaultBodyLimit::max(max_body_bytes)` inside `require_bearer_auth` on `POST /events` so auth always runs first ([src/api.rs#L35-L48](src/api.rs#L35-L48)).
-- `health_check`: returns `status`, `CARGO_PKG_VERSION`, `uptime_secs`, and `queue_capacity` ([src/api.rs#L50-L57](src/api.rs#L50-L57)).
-- `ingest_event`: extracts raw `Bytes` (mapping `BytesRejection` to `413` or `400`), parses JSON (`400`), validates `IncomingEvent` (`400`), stamps `StoredEvent`, and enqueues via `try_send` (`202` or `503`) ([src/api.rs#L59-L115](src/api.rs#L59-L115)).
+- `AppState`: holds cloned `mpsc::Sender<StoredEvent>`, `Arc<[ClientToken]>`, start `Instant`, and `queue_capacity`, with both `AppState::new` (single token) and `AppState::with_tokens` constructors ([src/api.rs#L18-L46](src/api.rs#L18-L46)).
+- `build_router`: exposes unauthenticated `GET /health` and layers `DefaultBodyLimit::max(max_body_bytes)` inside `require_bearer_auth` on `POST /events` so auth always runs first ([src/api.rs#L48-L61](src/api.rs#L48-L61)).
+- `health_check`: returns `status`, `CARGO_PKG_VERSION`, `uptime_secs`, and `queue_capacity` ([src/api.rs#L63-L70](src/api.rs#L63-L70)).
+- `ingest_event`: extracts raw `Bytes` (mapping `BytesRejection` to `413` or `400`), parses JSON (`400`), validates `IncomingEvent` (`400`), stamps `StoredEvent`, enqueues via `try_send` (`202` or `503`), and logs matched client label at `debug` level ([src/api.rs#L72-L137](src/api.rs#L72-L137)).
 
 #### [src/writer.rs](src/writer.rs)
 - `CSV_HEADER` constant (`timestamp,device,temp_c,humidity_pct\n`) and `OpenDailyFile` handle cache ([src/writer.rs#L10-L15](src/writer.rs#L10-L15)).
@@ -273,20 +277,20 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 #### [src/retention.rs](src/retention.rs)
 - `PruneReport` struct tracking deleted paths, kept count, and ignored count ([src/retention.rs#L9-L14](src/retention.rs#L9-L14)).
 - `parse_log_file_date` & `is_strict_iso_date`: accept only `events_YYYY-MM-DD.jsonl` and `telemetry_YYYY-MM-DD.csv` with exact 10-byte ASCII `YYYY-MM-DD` dates ([src/retention.rs#L20-L42](src/retention.rs#L20-L42)).
-- `prune_expired_logs`: computes overflow-safe cutoff date and removes only regular files strictly older than `today - retention_days` ([src/retention.rs#L47-L92](src/retention.rs#L47-L92)).
-- `run_retention_loop` & `run_once`: execute immediately on startup, skip duplicate first interval tick, loop on `tokio::select!` with `shutdown.changed()` ([src/retention.rs#L97-L153](src/retention.rs#L97-L153)).
-- Unit tests for strict matching and rejection of invalid/unrelated filenames ([src/retention.rs#L155-L181](src/retention.rs#L155-L181)).
+- `prune_expired_logs`: computes overflow-safe cutoff date and removes only regular files strictly older than `today - retention_days` ([src/retention.rs#L47-L93](src/retention.rs#L47-L93)).
+- `run_retention_loop` & `run_once`: execute immediately on startup, skip duplicate first interval tick, loop on `tokio::select!` with `shutdown.changed()` ([src/retention.rs#L98-L154](src/retention.rs#L98-L154)).
+- Unit tests for strict matching and rejection of invalid/unrelated filenames ([src/retention.rs#L156-L182](src/retention.rs#L156-L182)).
 
 #### [src/main.rs](src/main.rs)
 - Zero-dependency CLI parser (`--config <path>`, `--config=<path>`, `-h`/`--help`) and usage printer ([src/main.rs#L13-L61](src/main.rs#L13-L61)).
-- `main`: initializes `tracing_subscriber` with `EnvFilter`, loads/validates config, verifies `log_dir` writability, binds `TcpListener`, spawns `WriterActor` and `run_retention_loop`, serves router with graceful shutdown, drains writer, stops pruner, and returns `ExitCode` ([src/main.rs#L63-L151](src/main.rs#L63-L151)).
-- `shutdown_signal`: handles `SIGINT` and Unix `SIGTERM` ([src/main.rs#L153-L180](src/main.rs#L153-L180)).
+- `main`: initializes `tracing_subscriber` with `EnvFilter`, loads/validates config, verifies `log_dir` writability, binds `TcpListener`, spawns `WriterActor` and `run_retention_loop`, builds `AppState::with_tokens`, serves router with graceful shutdown, drains writer, stops pruner, and returns `ExitCode` ([src/main.rs#L63-L153](src/main.rs#L63-L153)).
+- `shutdown_signal`: handles `SIGINT` and Unix `SIGTERM` ([src/main.rs#L155-L182](src/main.rs#L155-L182)).
 
 ### Integration Tests (`tests/`)
 
 | File | Coverage & Citations |
 | :--- | :--- |
-| [tests/api_tests.rs](tests/api_tests.rs) | 9 end-to-end HTTP tests via `tower::ServiceExt::oneshot`: `health_returns_ok_without_auth` ([L44](tests/api_tests.rs#L44)), missing auth `401` ([L64](tests/api_tests.rs#L64)), wrong token `401` ([L80](tests/api_tests.rs#L80)), valid JSONL persistence ([L97](tests/api_tests.rs#L97)), telemetry CSV single-header mirroring ([L143](tests/api_tests.rs#L143)), invalid JSON `400` ([L189](tests/api_tests.rs#L189)), validation error `400` ([L206](tests/api_tests.rs#L206)), oversized body `413` ([L223](tests/api_tests.rs#L223)), and queue-full `503` ([L245](tests/api_tests.rs#L245)). |
+| [tests/api_tests.rs](tests/api_tests.rs) | 11 end-to-end HTTP tests via `tower::ServiceExt::oneshot`: `health_returns_ok_without_auth` ([L45](tests/api_tests.rs#L45)), missing auth `401` ([L65](tests/api_tests.rs#L65)), wrong token `401` ([L81](tests/api_tests.rs#L81)), valid JSONL persistence ([L98](tests/api_tests.rs#L98)), telemetry CSV single-header mirroring ([L144](tests/api_tests.rs#L144)), invalid JSON `400` ([L190](tests/api_tests.rs#L190)), validation error `400` ([L207](tests/api_tests.rs#L207)), oversized body `413` ([L224](tests/api_tests.rs#L224)), queue-full `503` ([L246](tests/api_tests.rs#L246)), unbound multi-token auth ([L284](tests/api_tests.rs#L284)), and independent token revocation ([L350](tests/api_tests.rs#L350)). |
 | [tests/rotation_tests.rs](tests/rotation_tests.rs) | 4 storage tests: deterministic retention boundary (`35` vs `36` days) + unrelated file preservation ([L11](tests/rotation_tests.rs#L11)), current-local-date prune ([L56](tests/rotation_tests.rs#L56)), daily JSONL/CSV rotation across midnight ([L76](tests/rotation_tests.rs#L76)), and disabled CSV mirroring ([L117](tests/rotation_tests.rs#L117)). |
 
 ### Tooling & Deployment (`tools/`, `deploy/`)

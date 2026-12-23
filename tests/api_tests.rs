@@ -2,6 +2,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use chrono::Local;
 use evelog::api::{build_router, AppState};
+use evelog::auth::ClientToken;
 use evelog::writer::{events_jsonl_path, telemetry_csv_path, WriterActor, CSV_HEADER};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -277,4 +278,106 @@ async fn post_events_returns_503_when_queue_full() {
     );
 
     drop(temp);
+}
+
+#[tokio::test]
+async fn post_events_with_multiple_tokens_allows_any_device_name() {
+    let temp = tempdir().unwrap();
+    let log_dir = temp.path().to_path_buf();
+    let (tx, rx) = mpsc::channel(16);
+    let writer_handle = tokio::spawn(WriterActor::new(log_dir.clone(), false, rx).run());
+
+    let tokens = vec![
+        ClientToken::new("esp32-door-01", "token-door"),
+        ClientToken::new("esp32-dht-01", "token-dht"),
+    ];
+    let state = AppState::with_tokens(tx, tokens, 16);
+    let app = build_router(state, 65_536);
+
+    // Client A's token can log under any device name (no binding).
+    let req_a = Request::builder()
+        .method("POST")
+        .uri("/events")
+        .header(header::AUTHORIZATION, "Bearer token-door")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"device":"shared-sensor-x","type":"door.open"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req_a).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+
+    // Client B's token can also log under any device name (including the same one).
+    let req_b = Request::builder()
+        .method("POST")
+        .uri("/events")
+        .header(header::AUTHORIZATION, "Bearer token-dht")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"device":"shared-sensor-x","type":"telemetry.env"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req_b).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+
+    // Unknown token is rejected.
+    let req_unknown = Request::builder()
+        .method("POST")
+        .uri("/events")
+        .header(header::AUTHORIZATION, "Bearer unknown-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"device":"shared-sensor-x","type":"door.open"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.oneshot(req_unknown).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    writer_handle.await.unwrap();
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let content = fs::read_to_string(events_jsonl_path(&log_dir, &today)).unwrap();
+    assert_eq!(content.lines().count(), 2);
+}
+
+#[tokio::test]
+async fn post_events_revoking_one_token_keeps_other_clients_working() {
+    let (tx, _rx) = mpsc::channel(16);
+    // Simulate removing "esp32-door-01" while keeping "esp32-dht-01" active.
+    let state = AppState::with_tokens(tx, vec![ClientToken::new("esp32-dht-01", "token-dht")], 16);
+    let app = build_router(state, 65_536);
+
+    let revoked_req = Request::builder()
+        .method("POST")
+        .uri("/events")
+        .header(header::AUTHORIZATION, "Bearer token-door")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"device":"esp32-door-01","type":"door.open"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(revoked_req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let active_req = Request::builder()
+        .method("POST")
+        .uri("/events")
+        .header(header::AUTHORIZATION, "Bearer token-dht")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"device":"esp32-dht-01","type":"telemetry.env"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.oneshot(active_req).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
 }

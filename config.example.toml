@@ -1,5 +1,5 @@
 # Example configuration for EveLog
-# Copy to config.toml and replace auth_token with a strong secret.
+# Copy to config.toml and configure at least one auth token.
 # Any field may be overridden via EVELOG_* environment variables.
 
 # Socket address to listen on (ENV: EVELOG_BIND_ADDR)
@@ -9,9 +9,20 @@ bind_addr = "0.0.0.0:8080"
 # Avoid /var/log or /tmp on DietPi RAMlog systems.
 log_dir = "/home/dietpi/evelog/logs"
 
-# Required non-empty Bearer token for POST /events (ENV: EVELOG_AUTH_TOKEN)
+# Option A: Single shared Bearer token for POST /events (ENV: EVELOG_AUTH_TOKEN)
+# Optional if [auth_tokens] has at least one entry.
 # Generate one with: openssl rand -hex 32
 auth_token = "replace-with-a-long-random-secret-token"
+
+# Option B: Per-client / per-device named Bearer tokens (ENV: EVELOG_AUTH_TOKENS="label1=tok1,label2=tok2")
+# Tokens are NOT bound to the JSON payload's `device` field; any valid token is accepted.
+# This lets you rotate or revoke an individual client without updating every other client.
+# Can be used alone (omit `auth_token` above) or alongside `auth_token`.
+# Duplicate token values are rejected on startup; label "default" is reserved when `auth_token` is set.
+# [auth_tokens]
+# esp32-door-01 = "replace-with-openssl-rand-hex-32"
+# esp32-dht-01  = "replace-with-another-openssl-rand-hex-32"
+# mac-cli       = "replace-with-another-openssl-rand-hex-32"
 
 # Number of days to retain daily rotated files (ENV: EVELOG_RETENTION_DAYS)
 retention_days = 35
