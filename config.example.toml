@@ -36,5 +36,14 @@ max_body_bytes = 65536
 # Mirror events with type == "telemetry.env" to telemetry_YYYY-MM-DD.csv (ENV: EVELOG_CSV_MIRROR)
 csv_mirror_enabled = true
 
+# Optional: mirror additional event types to separate daily CSV files:
+#   telemetry_<slug>_YYYY-MM-DD.csv (header always prepends timestamp,device)
+# Strip optional leading "telemetry." and sanitize to [a-z0-9-] (max 32 chars).
+# Change columns at day rollover (or rename the day's CSV) so headers match rows.
+# Rejects "telemetry.env" while csv_mirror_enabled = true.
+# [csv_mirrors]
+# "telemetry.power" = ["voltage_v", "current_a", "power_w"]
+# "telemetry.soil"  = ["moisture_pct", "soil_temp_c"]
+
 # Interval in seconds between retention pruning passes (ENV: EVELOG_PRUNE_INTERVAL_SECS)
 prune_interval_secs = 3600

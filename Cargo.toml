@@ -1,6 +1,6 @@
 [package]
 name = "evelog"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Viruchith Ganesan <contact@viruchith.com>"]
 description = "EveLog — lightweight, device-agnostic HTTP event ingestion and rotating log daemon for DietPi and edge Linux"

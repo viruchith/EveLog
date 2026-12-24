@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- Config-driven per-type CSV mirroring via `[csv_mirrors]` in `config.toml`, writing `telemetry_<slug>_YYYY-MM-DD.csv` (`timestamp,device,<fields...>`) with automatic daily rotation, single-header guards, RFC 4180 escaping, and strict slug-based retention pruning while keeping legacy `telemetry.env` (`telemetry_YYYY-MM-DD.csv`) unchanged.
+- Startup validation for `[csv_mirrors]` covering event type length, `telemetry.env` conflict detection when `csv_mirror_enabled = true`, sanitized unique `[a-z0-9-]+` slugs (1–32 chars), and non-empty/unique/non-reserved (`timestamp`/`device`) field names.
+- Unit and integration tests covering `[csv_mirrors]` config parsing/validation, custom CSV header/row formatting, multi-type rotation across midnight, and slug-based retention pruning.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

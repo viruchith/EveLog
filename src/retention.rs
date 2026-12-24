@@ -1,3 +1,4 @@
+use crate::config::MAX_CSV_MIRROR_SLUG_LEN;
 use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use std::fs;
 use std::io;
@@ -15,6 +16,7 @@ pub struct PruneReport {
 /// Strictly parse the `YYYY-MM-DD` date embedded in supported rotated log filenames:
 /// - `events_YYYY-MM-DD.jsonl`
 /// - `telemetry_YYYY-MM-DD.csv`
+/// - `telemetry_<slug>_YYYY-MM-DD.csv` (where `<slug>` is 1..=32 ASCII `[a-z0-9-]+`)
 ///
 /// Returns `None` for any unrelated filename or non-strict date format.
 pub fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
@@ -22,7 +24,16 @@ pub fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
         rest.strip_suffix(".jsonl")?
     } else {
         let rest = file_name.strip_prefix("telemetry_")?;
-        rest.strip_suffix(".csv")?
+        let inner = rest.strip_suffix(".csv")?;
+        if is_strict_iso_date(inner) {
+            inner
+        } else {
+            let (slug, date) = inner.split_once('_')?;
+            if !is_valid_mirror_slug(slug) {
+                return None;
+            }
+            date
+        }
     };
 
     if !is_strict_iso_date(date_part) {
@@ -30,6 +41,16 @@ pub fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
     }
 
     NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
+}
+
+fn is_valid_mirror_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= MAX_CSV_MIRROR_SLUG_LEN
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn is_strict_iso_date(s: &str) -> bool {
@@ -167,6 +188,14 @@ mod tests {
             parse_log_file_date("telemetry_2026-01-05.csv"),
             NaiveDate::from_ymd_opt(2026, 1, 5)
         );
+        assert_eq!(
+            parse_log_file_date("telemetry_power_2026-12-24.csv"),
+            NaiveDate::from_ymd_opt(2026, 12, 24)
+        );
+        assert_eq!(
+            parse_log_file_date("telemetry_battery-status_2026-12-24.csv"),
+            NaiveDate::from_ymd_opt(2026, 12, 24)
+        );
     }
 
     #[test]
@@ -178,5 +207,13 @@ mod tests {
         assert_eq!(parse_log_file_date("events_2026-12-22.jsonl.bak"), None);
         assert_eq!(parse_log_file_date("notes.txt"), None);
         assert_eq!(parse_log_file_date("events_abcd-ef-gh.jsonl"), None);
+        assert_eq!(
+            parse_log_file_date("telemetry_bad_slug_2026-12-24.csv"),
+            None
+        );
+        assert_eq!(parse_log_file_date("telemetry__2026-12-24.csv"), None);
+        assert_eq!(parse_log_file_date("telemetry_-bad_2026-12-24.csv"), None);
+        assert_eq!(parse_log_file_date("telemetry_BAD_2026-12-24.csv"), None);
+        assert_eq!(parse_log_file_date("telemetry_../etc_2026-12-24.csv"), None);
     }
 }

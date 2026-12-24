@@ -111,8 +111,15 @@ async fn main() -> ExitCode {
     let (tx, rx) = mpsc::channel(config.queue_capacity);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let writer_handle =
-        tokio::spawn(WriterActor::new(config.log_dir.clone(), config.csv_mirror_enabled, rx).run());
+    let writer_handle = tokio::spawn(
+        WriterActor::with_csv_mirrors(
+            config.log_dir.clone(),
+            config.csv_mirror_enabled,
+            rx,
+            config.resolved_csv_mirrors(),
+        )
+        .run(),
+    );
 
     let retention_handle = tokio::spawn(run_retention_loop(
         config.log_dir.clone(),

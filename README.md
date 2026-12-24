@@ -7,7 +7,7 @@
 [![CI](https://github.com/viruchith/EveLog/actions/workflows/ci.yml/badge.svg)](https://github.com/viruchith/EveLog/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-ARMv7%20%7C%20DietPi%20%7C%20Linux-c51a4a?logo=raspberrypi)](deploy/cross-compile.sh)
-[![Version](https://img.shields.io/badge/Version-0.2.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.3.0-blue)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 [Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
@@ -87,7 +87,8 @@ EveLog loads settings from a TOML file (`--config <path>`, defaulting to `./conf
 | `retention_days` | `u64` | `35` | `EVELOG_RETENTION_DAYS` | Days to retain daily rotated log files |
 | `queue_capacity` | `usize` | `1024` | `EVELOG_QUEUE_CAPACITY` | Bounded `mpsc` channel capacity |
 | `max_body_bytes` | `usize` | `65536` | `EVELOG_MAX_BODY_BYTES` | Maximum JSON payload size (bytes) |
-| `csv_mirror_enabled` | `bool` | `true` | `EVELOG_CSV_MIRROR` | Mirror `telemetry.env` events to CSV |
+| `csv_mirror_enabled` | `bool` | `true` | `EVELOG_CSV_MIRROR` | Mirror `telemetry.env` events to `telemetry_YYYY-MM-DD.csv` |
+| `csv_mirrors` | `Table` | `{}` | *(TOML only)* | Optional per-type CSV mirrors (`"event.type" = ["field1", "field2"]`) written to `telemetry_<slug>_YYYY-MM-DD.csv` |
 | `prune_interval_secs` | `u64` | `3600` | `EVELOG_PRUNE_INTERVAL_SECS` | Interval between retention passes |
 
 ### Per-Client / Per-Device Tokens (Unbound)
@@ -105,6 +106,21 @@ mac-cli       = "replace-with-another-openssl-rand-hex-32"
 
 Duplicate token values are rejected at startup, and the label `"default"` is reserved whenever `auth_token` is set.
 
+### Custom Per-Type Telemetry CSV Mirrors
+
+Keep the built-in `telemetry.env` CSV mirror unchanged and add separate daily CSV files for other event types using `[csv_mirrors]`:
+
+```toml
+[csv_mirrors]
+"telemetry.power" = ["voltage_v", "current_a", "power_w"]
+"telemetry.soil"  = ["moisture_pct", "soil_temp_c"]
+```
+
+- Each entry writes to `telemetry_<slug>_YYYY-MM-DD.csv` (e.g., `telemetry_power_2026-12-24.csv`) with header `timestamp,device,<fields...>`.
+- Optional leading `telemetry.` is stripped and slugs are sanitized to `[a-z0-9-]` (max 32 chars).
+- Custom mirror CSVs are automatically rotated daily and pruned by retention rules.
+- Change column lists only at day rollover (or rename that day's CSV) so existing rows stay aligned with the header.
+
 ## API Reference
 
 ### `GET /health` *(Unauthenticated)*
@@ -118,7 +134,7 @@ curl -s http://127.0.0.1:8080/health | jq
 ```json
 {
   "status": "ok",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "uptime_secs": 42,
   "queue_capacity": 1024
 }

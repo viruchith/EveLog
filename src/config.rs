@@ -1,4 +1,6 @@
 use crate::auth::ClientToken;
+use crate::models::{MAX_IDENTIFIER_LEN, TELEMETRY_EVENT_TYPE};
+use crate::writer::CsvMirrorRule;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -14,6 +16,7 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 65_536;
 pub const DEFAULT_CSV_MIRROR_ENABLED: bool = true;
 pub const DEFAULT_PRUNE_INTERVAL_SECS: u64 = 3600;
 pub const DEFAULT_TOKEN_LABEL: &str = "default";
+pub const MAX_CSV_MIRROR_SLUG_LEN: usize = 32;
 
 #[derive(Clone, Deserialize)]
 pub struct Config {
@@ -33,6 +36,8 @@ pub struct Config {
     pub max_body_bytes: usize,
     #[serde(default = "default_csv_mirror_enabled")]
     pub csv_mirror_enabled: bool,
+    #[serde(default)]
+    pub csv_mirrors: BTreeMap<String, Vec<String>>,
     #[serde(default = "default_prune_interval_secs")]
     pub prune_interval_secs: u64,
 }
@@ -48,6 +53,7 @@ impl Default for Config {
             queue_capacity: default_queue_capacity(),
             max_body_bytes: default_max_body_bytes(),
             csv_mirror_enabled: default_csv_mirror_enabled(),
+            csv_mirrors: BTreeMap::new(),
             prune_interval_secs: default_prune_interval_secs(),
         }
     }
@@ -78,6 +84,7 @@ impl fmt::Debug for Config {
             .field("queue_capacity", &self.queue_capacity)
             .field("max_body_bytes", &self.max_body_bytes)
             .field("csv_mirror_enabled", &self.csv_mirror_enabled)
+            .field("csv_mirrors", &self.csv_mirrors)
             .field("prune_interval_secs", &self.prune_interval_secs)
             .finish()
     }
@@ -209,6 +216,22 @@ impl Config {
         tokens
     }
 
+    /// Resolve configured `[csv_mirrors]` into validated [`CsvMirrorRule`] definitions.
+    pub fn resolved_csv_mirrors(&self) -> Vec<CsvMirrorRule> {
+        self.csv_mirrors
+            .iter()
+            .map(|(event_type, fields)| {
+                let slug = csv_mirror_slug(event_type);
+                let trimmed_fields = fields.iter().map(|f| f.trim().to_string()).collect();
+                CsvMirrorRule::new(
+                    event_type.trim().to_string(),
+                    format!("telemetry_{slug}"),
+                    trimmed_fields,
+                )
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         let has_legacy_token = !self.auth_token.is_empty();
         if has_legacy_token && self.auth_token.trim().is_empty() {
@@ -273,6 +296,69 @@ impl Config {
                 "prune_interval_secs must be greater than 0".to_string(),
             ));
         }
+
+        let mut seen_slugs = HashSet::new();
+        for (event_type, fields) in &self.csv_mirrors {
+            let trimmed_type = event_type.trim();
+            if trimmed_type.is_empty() {
+                return Err(ConfigError(
+                    "csv_mirrors event type keys must be non-empty".to_string(),
+                ));
+            }
+            if trimmed_type.chars().count() > MAX_IDENTIFIER_LEN {
+                return Err(ConfigError(format!(
+                    "csv_mirrors event type '{trimmed_type}' exceeds maximum length of {MAX_IDENTIFIER_LEN} characters"
+                )));
+            }
+            if self.csv_mirror_enabled && trimmed_type == TELEMETRY_EVENT_TYPE {
+                return Err(ConfigError(format!(
+                    "csv_mirrors entry '{TELEMETRY_EVENT_TYPE}' conflicts with csv_mirror_enabled = true; set csv_mirror_enabled = false to override it"
+                )));
+            }
+
+            let slug = csv_mirror_slug(trimmed_type);
+            if slug.is_empty() || slug.len() > MAX_CSV_MIRROR_SLUG_LEN {
+                return Err(ConfigError(format!(
+                    "csv_mirrors event type '{trimmed_type}' produces invalid filename slug '{slug}' (must be 1..={MAX_CSV_MIRROR_SLUG_LEN} chars of [a-z0-9-])"
+                )));
+            }
+            if !seen_slugs.insert(slug.clone()) {
+                return Err(ConfigError(format!(
+                    "csv_mirrors event type '{trimmed_type}' collides on filename slug '{slug}'"
+                )));
+            }
+
+            if fields.is_empty() {
+                return Err(ConfigError(format!(
+                    "csv_mirrors entry '{trimmed_type}' must specify at least one field"
+                )));
+            }
+
+            let mut seen_fields = HashSet::new();
+            for raw_field in fields {
+                let field = raw_field.trim();
+                if field.is_empty() {
+                    return Err(ConfigError(format!(
+                        "csv_mirrors entry '{trimmed_type}' contains an empty field name"
+                    )));
+                }
+                if field == "timestamp" || field == "device" {
+                    return Err(ConfigError(format!(
+                        "csv_mirrors entry '{trimmed_type}' cannot include reserved field '{field}' (always prepended)"
+                    )));
+                }
+                if field.contains([',', '"', '\n', '\r']) {
+                    return Err(ConfigError(format!(
+                        "csv_mirrors entry '{trimmed_type}' field '{field}' contains invalid CSV header characters"
+                    )));
+                }
+                if !seen_fields.insert(field) {
+                    return Err(ConfigError(format!(
+                        "csv_mirrors entry '{trimmed_type}' contains duplicate field '{field}'"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -302,6 +388,34 @@ impl Config {
         let _ = fs::remove_file(&probe_path);
         Ok(())
     }
+}
+
+/// Derive a filesystem-safe `[a-z0-9-]+` slug from an event type name.
+///
+/// Strips an optional leading `"telemetry."` prefix so `"telemetry.power"` maps to `"power"`
+/// (`telemetry_power_YYYY-MM-DD.csv`).
+pub fn csv_mirror_slug(event_type: &str) -> String {
+    let lower = event_type.trim().to_ascii_lowercase();
+    let stripped = lower.strip_prefix("telemetry.").unwrap_or(&lower);
+
+    let mut slug = String::with_capacity(stripped.len());
+    let mut last_was_dash = false;
+    for ch in stripped.chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            slug.push(ch);
+            last_was_dash = false;
+        } else if (ch == '.' || ch == '_' || ch == '-' || ch.is_ascii_whitespace())
+            && !last_was_dash
+            && !slug.is_empty()
+        {
+            slug.push('-');
+            last_was_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
 }
 
 fn parse_env_auth_tokens(raw: &str) -> Result<BTreeMap<String, String>, ConfigError> {
@@ -601,5 +715,123 @@ old-client = "old-secret"
         };
         cfg.ensure_log_dir_writable().unwrap();
         assert!(nested.is_dir());
+    }
+
+    #[test]
+    fn csv_mirror_slug_sanitizes_event_types() {
+        assert_eq!(csv_mirror_slug("telemetry.power"), "power");
+        assert_eq!(csv_mirror_slug("telemetry.soil_v2"), "soil-v2");
+        assert_eq!(csv_mirror_slug("Battery.Status"), "battery-status");
+        assert_eq!(csv_mirror_slug("telemetry..a__b-"), "a-b");
+        assert_eq!(csv_mirror_slug("..."), "");
+    }
+
+    #[test]
+    fn csv_mirrors_parse_and_resolve_from_toml() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"
+auth_token = "secret"
+
+[csv_mirrors]
+"telemetry.power" = ["voltage_v", "current_a"]
+"battery.status" = ["pct", "charging"]
+"#
+        )
+        .unwrap();
+
+        let cfg = Config::load_with_env(&path, true, &HashMap::new()).unwrap();
+        let rules = cfg.resolved_csv_mirrors();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].event_type, "battery.status");
+        assert_eq!(rules[0].file_prefix, "telemetry_battery-status");
+        assert_eq!(rules[0].fields, vec!["pct", "charging"]);
+        assert_eq!(rules[1].event_type, "telemetry.power");
+        assert_eq!(rules[1].file_prefix, "telemetry_power");
+        assert_eq!(rules[1].fields, vec!["voltage_v", "current_a"]);
+    }
+
+    #[test]
+    fn csv_mirrors_rejects_telemetry_env_when_legacy_enabled() {
+        let cfg = Config {
+            auth_token: "secret".to_string(),
+            csv_mirror_enabled: true,
+            csv_mirrors: BTreeMap::from([(
+                "telemetry.env".to_string(),
+                vec!["temp_c".to_string()],
+            )]),
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        // Allowed when legacy mirror is explicitly disabled.
+        let cfg_override = Config {
+            csv_mirror_enabled: false,
+            ..cfg
+        };
+        assert!(cfg_override.validate().is_ok());
+    }
+
+    #[test]
+    fn csv_mirrors_rejects_invalid_fields_and_collisions() {
+        let empty_fields = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([("telemetry.power".to_string(), vec![])]),
+            ..Config::default()
+        };
+        assert!(empty_fields.validate().is_err());
+
+        let reserved_field = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([(
+                "telemetry.power".to_string(),
+                vec!["timestamp".to_string()],
+            )]),
+            ..Config::default()
+        };
+        assert!(reserved_field.validate().is_err());
+
+        let dup_field = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([(
+                "telemetry.power".to_string(),
+                vec!["voltage_v".to_string(), "voltage_v".to_string()],
+            )]),
+            ..Config::default()
+        };
+        assert!(dup_field.validate().is_err());
+
+        let bad_char_field = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([(
+                "telemetry.power".to_string(),
+                vec!["voltage,v".to_string()],
+            )]),
+            ..Config::default()
+        };
+        assert!(bad_char_field.validate().is_err());
+
+        let slug_collision = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([
+                ("telemetry.a.b".to_string(), vec!["x".to_string()]),
+                ("telemetry.a_b".to_string(), vec!["y".to_string()]),
+            ]),
+            ..Config::default()
+        };
+        assert!(slug_collision.validate().is_err());
+
+        let too_long_slug = Config {
+            auth_token: "secret".to_string(),
+            csv_mirrors: BTreeMap::from([(
+                format!("telemetry.{}", "a".repeat(MAX_CSV_MIRROR_SLUG_LEN + 1)),
+                vec!["x".to_string()],
+            )]),
+            ..Config::default()
+        };
+        assert!(too_long_slug.validate().is_err());
     }
 }
