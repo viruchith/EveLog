@@ -7,7 +7,7 @@
 [![CI](https://github.com/viruchith/EveLog/actions/workflows/ci.yml/badge.svg)](https://github.com/viruchith/EveLog/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-ARMv7%20%7C%20DietPi%20%7C%20Linux-c51a4a?logo=raspberrypi)](deploy/cross-compile.sh)
-[![Version](https://img.shields.io/badge/Version-0.3.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.4.0-blue)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 [Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
@@ -46,9 +46,12 @@ flowchart TD
     Clients["ESP32 / IoT / LAN Clients"] -->|"POST /events (Bearer token)"| Server["Axum HTTP Server"]
     Clients -->|"GET /health"| Health["Health Endpoint (200 OK)"]
     Server --> Checks["Constant-time token check -> Body limit (<= 64 KB) -> JSON validation"]
-    Checks -->|"mpsc::Sender (bounded queue, default: 1024)"| Writer["Single Writer Actor Task"]
+    Checks -->|"1. Authoritative mpsc (503 if full)"| Writer["Single Writer Actor Task"]
+    Checks -.->|"2. Optional SSE broadcast"| SSE["GET /events/stream (SSE)"]
+    Checks -.->|"3. Optional non-blocking mpsc"| WH["Webhook Worker (HMAC-SHA256 + retries)"]
+    Checks -.->|"4. Optional non-blocking mpsc"| MQ["MQTT Publisher (evelog/device/type)"]
     Writer -->|"Daily JSONL append (flushed per event)"| JSONL["logs/events_YYYY-MM-DD.jsonl"]
-    Writer -->|"Optional CSV mirror (type == telemetry.env)"| CSV["logs/telemetry_YYYY-MM-DD.csv"]
+    Writer -->|"Optional CSV mirror (telemetry.env & csv_mirrors)"| CSV["logs/telemetry_*.csv"]
     Pruner["Retention Pruner (startup + periodic)"] -->|"Delete files older than retention_days"| JSONL
     Pruner -->|"Delete files older than retention_days"| CSV
 ```
@@ -121,6 +124,20 @@ Keep the built-in `telemetry.env` CSV mirror unchanged and add separate daily CS
 - Custom mirror CSVs are automatically rotated daily and pruned by retention rules.
 - Change column lists only at day rollover (or rename that day's CSV) so existing rows stay aligned with the header.
 
+### Real-Time Event Listeners (SSE, Webhooks, MQTT)
+
+All three listener modes are **disabled by default** and independently toggleable — enable **none**, **any one**, **any two**, or **all three** in `config.toml` with zero impact on disk durability (`POST /events` only returns `503` if the writer queue is full):
+
+- **SSE (`[sse].enabled = true`):** Mounts authenticated `GET /events/stream` supporting `?device=`, `?type=`, `?type_prefix=`, and `?min_severity=`.
+  ```bash
+  curl -N -H "Authorization: Bearer dev-secret-token" \
+    "http://127.0.0.1:8080/events/stream?type_prefix=door.&min_severity=warn"
+  ```
+- **Webhooks (`[webhooks].enabled = true`):** Delivers matching events to `[[webhooks.targets]]` via HTTP `POST` with retries, exponential backoff, optional Bearer auth, and optional HMAC-SHA256 `X-EveLog-Signature-256: sha256=<hex>` signing (`hmac_secret`).
+- **MQTT (`[mqtt].enabled = true`):** Publishes matching events to `<topic_prefix>/<sanitized_device>/<sanitized_type>` with automatic reconnect and optional pure-Rust TLS (`use_tls = true`).
+
+See [config.example.toml](config.example.toml) for complete configuration examples and [TECHNICAL.md](TECHNICAL.md) for concurrency, filtering, and security details.
+
 ## API Reference
 
 ### `GET /health` *(Unauthenticated)*
@@ -134,7 +151,7 @@ curl -s http://127.0.0.1:8080/health | jq
 ```json
 {
   "status": "ok",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "uptime_secs": 42,
   "queue_capacity": 1024
 }

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- Shared `EventFilter` (`src/filter.rs`) supporting `devices`, `types`, `type_prefixes`, and `min_severity` (OR within lists, AND across fields) with `PartialOrd, Ord` on `Severity`.
+- Optional real-time **Server-Sent Events (`[sse]`)** stream at authenticated `GET /events/stream` with query filtering, bounded broadcast buffer, `event: lagged` notices, atomic `max_subscribers` cap, and clean shutdown closing.
+- Optional **outbound HTTP Webhooks (`[webhooks]` / `[[webhooks.targets]]`)** using pure-Rust `reqwest` (`rustls-tls`), concurrent per-target delivery, exponential backoff retries on network/`429`/`5xx`, optional Bearer auth, and **HMAC-SHA256 signing** (`X-EveLog-Signature-256`).
+- Optional **MQTT publisher (`[mqtt]`)** using `rumqttc` (`use-rustls`) publishing sanitized `<topic_prefix>/<device>/<type>` topics with automatic reconnect and non-blocking enqueueing.
+- All three fan-out options default to `enabled = false` and can be enabled individually, in any combination, or all at once without affecting disk durability (`POST /events` only returns `503` if the writer queue is full).
+- Integration test suites `tests/sse_tests.rs` (6 tests) and `tests/fanout_tests.rs` (2 tests) plus unit tests across `filter`, `sse`, `webhooks`, `mqtt`, and `config`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

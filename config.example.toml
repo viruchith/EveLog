@@ -47,3 +47,49 @@ csv_mirror_enabled = true
 
 # Interval in seconds between retention pruning passes (ENV: EVELOG_PRUNE_INTERVAL_SECS)
 prune_interval_secs = 3600
+
+# Optional real-time Server-Sent Events stream at GET /events/stream (Bearer auth required).
+# Disabled by default (zero overhead). Supports query filters: device, type, type_prefix, min_severity.
+# Enable any combination of [sse], [webhooks], and [mqtt] (none, one, two, or all three).
+# [sse]
+# enabled = true            # ENV: EVELOG_SSE_ENABLED
+# buffer_capacity = 256     # Broadcast ring buffer size
+# max_subscribers = 32      # Max concurrent SSE connections
+# keepalive_secs = 15       # Keep-alive comment interval
+
+# Optional outbound HTTP webhooks with retries and HMAC-SHA256 signing (X-EveLog-Signature-256).
+# Disabled by default. Failures/timeouts never block POST /events or disk writes.
+# [webhooks]
+# enabled = true            # ENV: EVELOG_WEBHOOKS_ENABLED
+# queue_capacity = 256
+#
+# [[webhooks.targets]]
+# name = "door-alerts"
+# url = "http://192.168.1.10:8123/api/webhook/evelog-door"
+# devices = []              # Empty = match all
+# types = ["door.open", "door.closed", "alarm.breach"]
+# type_prefixes = []        # e.g., ["door."]
+# min_severity = "warn"     # debug | info | warn | error | critical
+# timeout_secs = 5
+# max_retries = 2
+# bearer_token = ""         # Optional Authorization: Bearer <token> (redacted in logs)
+# hmac_secret = ""          # Optional HMAC-SHA256 secret (redacted in logs)
+
+# Optional MQTT publisher publishing to <topic_prefix>/<device>/<type> (pure-Rust rustls TLS).
+# Disabled by default. Broker outages never block POST /events or disk writes.
+# [mqtt]
+# enabled = true            # ENV: EVELOG_MQTT_ENABLED
+# host = "192.168.1.10"     # ENV: EVELOG_MQTT_HOST
+# port = 1883               # ENV: EVELOG_MQTT_PORT
+# client_id = "evelog"
+# topic_prefix = "evelog"
+# qos = 1                   # 0 or 1
+# retain = false
+# username = ""             # ENV: EVELOG_MQTT_USERNAME
+# password = ""             # ENV: EVELOG_MQTT_PASSWORD (redacted in logs)
+# use_tls = false
+# queue_capacity = 256
+# devices = []
+# types = []
+# type_prefixes = []
+# min_severity = "debug"

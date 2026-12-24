@@ -1,11 +1,15 @@
 use crate::auth::ClientToken;
-use crate::models::{MAX_IDENTIFIER_LEN, TELEMETRY_EVENT_TYPE};
+use crate::filter::EventFilter;
+use crate::models::{Severity, MAX_IDENTIFIER_LEN, TELEMETRY_EVENT_TYPE};
+use crate::mqtt::MqttWorkerConfig;
+use crate::webhooks::WebhookTarget;
 use crate::writer::CsvMirrorRule;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const DEFAULT_CONFIG_PATH: &str = "config.toml";
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
@@ -17,6 +21,244 @@ pub const DEFAULT_CSV_MIRROR_ENABLED: bool = true;
 pub const DEFAULT_PRUNE_INTERVAL_SECS: u64 = 3600;
 pub const DEFAULT_TOKEN_LABEL: &str = "default";
 pub const MAX_CSV_MIRROR_SLUG_LEN: usize = 32;
+pub const DEFAULT_SSE_BUFFER_CAPACITY: usize = 256;
+pub const DEFAULT_SSE_MAX_SUBSCRIBERS: usize = 32;
+pub const DEFAULT_SSE_KEEPALIVE_SECS: u64 = 15;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SseConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_sse_buffer_capacity")]
+    pub buffer_capacity: usize,
+    #[serde(default = "default_sse_max_subscribers")]
+    pub max_subscribers: usize,
+    #[serde(default = "default_sse_keepalive_secs")]
+    pub keepalive_secs: u64,
+}
+
+impl Default for SseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            buffer_capacity: default_sse_buffer_capacity(),
+            max_subscribers: default_sse_max_subscribers(),
+            keepalive_secs: default_sse_keepalive_secs(),
+        }
+    }
+}
+
+fn default_sse_buffer_capacity() -> usize {
+    DEFAULT_SSE_BUFFER_CAPACITY
+}
+
+fn default_sse_max_subscribers() -> usize {
+    DEFAULT_SSE_MAX_SUBSCRIBERS
+}
+
+fn default_sse_keepalive_secs() -> u64 {
+    DEFAULT_SSE_KEEPALIVE_SECS
+}
+
+pub const DEFAULT_WEBHOOKS_QUEUE_CAPACITY: usize = 256;
+pub const DEFAULT_WEBHOOK_TIMEOUT_SECS: u64 = 5;
+pub const DEFAULT_WEBHOOK_MAX_RETRIES: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WebhooksConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_webhooks_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default)]
+    pub targets: Vec<WebhookTargetConfig>,
+}
+
+impl Default for WebhooksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            queue_capacity: default_webhooks_queue_capacity(),
+            targets: Vec::new(),
+        }
+    }
+}
+
+fn default_webhooks_queue_capacity() -> usize {
+    DEFAULT_WEBHOOKS_QUEUE_CAPACITY
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct WebhookTargetConfig {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub devices: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub type_prefixes: Vec<String>,
+    #[serde(default)]
+    pub min_severity: Severity,
+    #[serde(default = "default_webhook_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_webhook_max_retries")]
+    pub max_retries: u32,
+    #[serde(default)]
+    pub bearer_token: String,
+    #[serde(default)]
+    pub hmac_secret: String,
+}
+
+impl fmt::Debug for WebhookTargetConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookTargetConfig")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("devices", &self.devices)
+            .field("types", &self.types)
+            .field("type_prefixes", &self.type_prefixes)
+            .field("min_severity", &self.min_severity)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_retries", &self.max_retries)
+            .field(
+                "bearer_token",
+                &if self.bearer_token.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field(
+                "hmac_secret",
+                &if self.hmac_secret.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .finish()
+    }
+}
+
+fn default_webhook_timeout_secs() -> u64 {
+    DEFAULT_WEBHOOK_TIMEOUT_SECS
+}
+
+fn default_webhook_max_retries() -> u32 {
+    DEFAULT_WEBHOOK_MAX_RETRIES
+}
+
+pub const DEFAULT_MQTT_PORT: u16 = 1883;
+pub const DEFAULT_MQTT_CLIENT_ID: &str = "evelog";
+pub const DEFAULT_MQTT_TOPIC_PREFIX: &str = "evelog";
+pub const DEFAULT_MQTT_QOS: u8 = 1;
+pub const DEFAULT_MQTT_QUEUE_CAPACITY: usize = 256;
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct MqttConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_mqtt_port")]
+    pub port: u16,
+    #[serde(default = "default_mqtt_client_id")]
+    pub client_id: String,
+    #[serde(default = "default_mqtt_topic_prefix")]
+    pub topic_prefix: String,
+    #[serde(default = "default_mqtt_qos")]
+    pub qos: u8,
+    #[serde(default)]
+    pub retain: bool,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub use_tls: bool,
+    #[serde(default = "default_mqtt_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default)]
+    pub devices: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub type_prefixes: Vec<String>,
+    #[serde(default)]
+    pub min_severity: Severity,
+}
+
+impl Default for MqttConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: default_mqtt_port(),
+            client_id: default_mqtt_client_id(),
+            topic_prefix: default_mqtt_topic_prefix(),
+            qos: default_mqtt_qos(),
+            retain: false,
+            username: String::new(),
+            password: String::new(),
+            use_tls: false,
+            queue_capacity: default_mqtt_queue_capacity(),
+            devices: Vec::new(),
+            types: Vec::new(),
+            type_prefixes: Vec::new(),
+            min_severity: Severity::Debug,
+        }
+    }
+}
+
+impl fmt::Debug for MqttConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MqttConfig")
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("client_id", &self.client_id)
+            .field("topic_prefix", &self.topic_prefix)
+            .field("qos", &self.qos)
+            .field("retain", &self.retain)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("use_tls", &self.use_tls)
+            .field("queue_capacity", &self.queue_capacity)
+            .field("devices", &self.devices)
+            .field("types", &self.types)
+            .field("type_prefixes", &self.type_prefixes)
+            .field("min_severity", &self.min_severity)
+            .finish()
+    }
+}
+
+fn default_mqtt_port() -> u16 {
+    DEFAULT_MQTT_PORT
+}
+
+fn default_mqtt_client_id() -> String {
+    DEFAULT_MQTT_CLIENT_ID.to_string()
+}
+
+fn default_mqtt_topic_prefix() -> String {
+    DEFAULT_MQTT_TOPIC_PREFIX.to_string()
+}
+
+fn default_mqtt_qos() -> u8 {
+    DEFAULT_MQTT_QOS
+}
+
+fn default_mqtt_queue_capacity() -> usize {
+    DEFAULT_MQTT_QUEUE_CAPACITY
+}
 
 #[derive(Clone, Deserialize)]
 pub struct Config {
@@ -40,6 +282,12 @@ pub struct Config {
     pub csv_mirrors: BTreeMap<String, Vec<String>>,
     #[serde(default = "default_prune_interval_secs")]
     pub prune_interval_secs: u64,
+    #[serde(default)]
+    pub sse: SseConfig,
+    #[serde(default)]
+    pub webhooks: WebhooksConfig,
+    #[serde(default)]
+    pub mqtt: MqttConfig,
 }
 
 impl Default for Config {
@@ -55,6 +303,9 @@ impl Default for Config {
             csv_mirror_enabled: default_csv_mirror_enabled(),
             csv_mirrors: BTreeMap::new(),
             prune_interval_secs: default_prune_interval_secs(),
+            sse: SseConfig::default(),
+            webhooks: WebhooksConfig::default(),
+            mqtt: MqttConfig::default(),
         }
     }
 }
@@ -86,6 +337,9 @@ impl fmt::Debug for Config {
             .field("csv_mirror_enabled", &self.csv_mirror_enabled)
             .field("csv_mirrors", &self.csv_mirrors)
             .field("prune_interval_secs", &self.prune_interval_secs)
+            .field("sse", &self.sse)
+            .field("webhooks", &self.webhooks)
+            .field("mqtt", &self.mqtt)
             .finish()
     }
 }
@@ -200,6 +454,53 @@ impl Config {
         if let Some(val) = env.get("EVELOG_PRUNE_INTERVAL_SECS") {
             self.prune_interval_secs = parse_env_u64("EVELOG_PRUNE_INTERVAL_SECS", val)?;
         }
+        if let Some(val) = env.get("EVELOG_SSE_ENABLED") {
+            self.sse.enabled = parse_env_bool("EVELOG_SSE_ENABLED", val)?;
+        }
+        if let Some(val) = env.get("EVELOG_WEBHOOKS_ENABLED") {
+            self.webhooks.enabled = parse_env_bool("EVELOG_WEBHOOKS_ENABLED", val)?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_ENABLED") {
+            self.mqtt.enabled = parse_env_bool("EVELOG_MQTT_ENABLED", val)?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_HOST") {
+            self.mqtt.host = val.clone();
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_PORT") {
+            self.mqtt.port = val.trim().parse::<u16>().map_err(|e| {
+                ConfigError(format!(
+                    "invalid integer for EVELOG_MQTT_PORT: '{val}' ({e})"
+                ))
+            })?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_USERNAME") {
+            self.mqtt.username = val.clone();
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_PASSWORD") {
+            self.mqtt.password = val.clone();
+        }
+        if let Some(val) = env.get("EVELOG_WEBHOOKS_ENABLED") {
+            self.webhooks.enabled = parse_env_bool("EVELOG_WEBHOOKS_ENABLED", val)?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_ENABLED") {
+            self.mqtt.enabled = parse_env_bool("EVELOG_MQTT_ENABLED", val)?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_HOST") {
+            self.mqtt.host = val.clone();
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_PORT") {
+            self.mqtt.port = val.trim().parse::<u16>().map_err(|e| {
+                ConfigError(format!(
+                    "invalid integer for EVELOG_MQTT_PORT: '{val}' ({e})"
+                ))
+            })?;
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_USERNAME") {
+            self.mqtt.username = val.clone();
+        }
+        if let Some(val) = env.get("EVELOG_MQTT_PASSWORD") {
+            self.mqtt.password = val.clone();
+        }
         Ok(())
     }
 
@@ -230,6 +531,50 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// Resolve configured `[[webhooks.targets]]` into compiled [`WebhookTarget`] entries.
+    pub fn resolved_webhook_targets(&self) -> Vec<WebhookTarget> {
+        self.webhooks
+            .targets
+            .iter()
+            .map(|t| WebhookTarget {
+                name: t.name.trim().to_string(),
+                url: t.url.trim().to_string(),
+                filter: EventFilter {
+                    devices: t.devices.clone(),
+                    types: t.types.clone(),
+                    type_prefixes: t.type_prefixes.clone(),
+                    min_severity: t.min_severity,
+                },
+                timeout: Duration::from_secs(t.timeout_secs),
+                max_retries: t.max_retries,
+                bearer_token: non_empty_opt(&t.bearer_token),
+                hmac_secret: non_empty_opt(&t.hmac_secret),
+            })
+            .collect()
+    }
+
+    /// Resolve configured `[mqtt]` settings into an [`MqttWorkerConfig`].
+    pub fn resolved_mqtt_config(&self) -> MqttWorkerConfig {
+        MqttWorkerConfig {
+            host: self.mqtt.host.trim().to_string(),
+            port: self.mqtt.port,
+            client_id: self.mqtt.client_id.trim().to_string(),
+            topic_prefix: self.mqtt.topic_prefix.trim().to_string(),
+            qos: self.mqtt.qos,
+            retain: self.mqtt.retain,
+            username: non_empty_opt(&self.mqtt.username),
+            password: non_empty_opt(&self.mqtt.password),
+            use_tls: self.mqtt.use_tls,
+            queue_capacity: self.mqtt.queue_capacity,
+            filter: EventFilter {
+                devices: self.mqtt.devices.clone(),
+                types: self.mqtt.types.clone(),
+                type_prefixes: self.mqtt.type_prefixes.clone(),
+                min_severity: self.mqtt.min_severity,
+            },
+        }
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -359,6 +704,104 @@ impl Config {
                 }
             }
         }
+
+        if self.sse.buffer_capacity == 0 {
+            return Err(ConfigError(
+                "sse.buffer_capacity must be greater than 0".to_string(),
+            ));
+        }
+        if self.sse.max_subscribers == 0 {
+            return Err(ConfigError(
+                "sse.max_subscribers must be greater than 0".to_string(),
+            ));
+        }
+        if self.sse.keepalive_secs == 0 {
+            return Err(ConfigError(
+                "sse.keepalive_secs must be greater than 0".to_string(),
+            ));
+        }
+
+        if self.webhooks.queue_capacity == 0 {
+            return Err(ConfigError(
+                "webhooks.queue_capacity must be greater than 0".to_string(),
+            ));
+        }
+        let mut seen_target_names = HashSet::new();
+        for target in &self.webhooks.targets {
+            let name = target.name.trim();
+            if name.is_empty() {
+                return Err(ConfigError(
+                    "webhooks.targets[].name must be non-empty".to_string(),
+                ));
+            }
+            if !seen_target_names.insert(name) {
+                return Err(ConfigError(format!(
+                    "duplicate webhook target name '{name}'"
+                )));
+            }
+            let url = target.url.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(ConfigError(format!(
+                    "webhook target '{name}' url must start with http:// or https://"
+                )));
+            }
+            let host_part = url
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if host_part.trim().is_empty() {
+                return Err(ConfigError(format!(
+                    "webhook target '{name}' url must include a host"
+                )));
+            }
+            if target.timeout_secs == 0 {
+                return Err(ConfigError(format!(
+                    "webhook target '{name}' timeout_secs must be greater than 0"
+                )));
+            }
+        }
+        if self.webhooks.enabled && self.webhooks.targets.is_empty() {
+            return Err(ConfigError(
+                "webhooks.enabled = true requires at least one [[webhooks.targets]] entry"
+                    .to_string(),
+            ));
+        }
+
+        if self.mqtt.queue_capacity == 0 {
+            return Err(ConfigError(
+                "mqtt.queue_capacity must be greater than 0".to_string(),
+            ));
+        }
+        if self.mqtt.qos > 1 {
+            return Err(ConfigError("mqtt.qos must be 0 or 1".to_string()));
+        }
+        if self.mqtt.enabled {
+            if self.mqtt.host.trim().is_empty() {
+                return Err(ConfigError(
+                    "mqtt.host is required when mqtt.enabled = true".to_string(),
+                ));
+            }
+            if self.mqtt.port == 0 {
+                return Err(ConfigError(
+                    "mqtt.port must be greater than 0 when mqtt.enabled = true".to_string(),
+                ));
+            }
+            if self.mqtt.client_id.trim().is_empty() {
+                return Err(ConfigError(
+                    "mqtt.client_id must be non-empty when mqtt.enabled = true".to_string(),
+                ));
+            }
+            let prefix = self.mqtt.topic_prefix.trim();
+            if prefix.is_empty() || prefix.contains(['+', '#']) {
+                return Err(ConfigError(
+                    "mqtt.topic_prefix must be non-empty and must not contain '+' or '#'"
+                        .to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -387,6 +830,14 @@ impl Config {
             })?;
         let _ = fs::remove_file(&probe_path);
         Ok(())
+    }
+}
+
+fn non_empty_opt(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
     }
 }
 
@@ -833,5 +1284,167 @@ auth_token = "secret"
             ..Config::default()
         };
         assert!(too_long_slug.validate().is_err());
+    }
+
+    #[test]
+    fn sse_defaults_off_and_validates_limits() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "auth_token = \"secret\"").unwrap();
+
+        let cfg = Config::load_with_env(&path, true, &HashMap::new()).unwrap();
+        assert!(!cfg.sse.enabled);
+        assert_eq!(cfg.sse.buffer_capacity, DEFAULT_SSE_BUFFER_CAPACITY);
+        assert_eq!(cfg.sse.max_subscribers, DEFAULT_SSE_MAX_SUBSCRIBERS);
+        assert_eq!(cfg.sse.keepalive_secs, DEFAULT_SSE_KEEPALIVE_SECS);
+
+        let mut env = HashMap::new();
+        env.insert("EVELOG_SSE_ENABLED".to_string(), "true".to_string());
+        let cfg_env = Config::load_with_env(&path, true, &env).unwrap();
+        assert!(cfg_env.sse.enabled);
+
+        let bad_buf = Config {
+            auth_token: "secret".to_string(),
+            sse: SseConfig {
+                buffer_capacity: 0,
+                ..SseConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(bad_buf.validate().is_err());
+
+        let bad_subs = Config {
+            auth_token: "secret".to_string(),
+            sse: SseConfig {
+                max_subscribers: 0,
+                ..SseConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(bad_subs.validate().is_err());
+    }
+
+    #[test]
+    fn webhooks_defaults_off_validates_and_redacts_secrets() {
+        let cfg = Config {
+            auth_token: "secret".to_string(),
+            ..Config::default()
+        };
+        assert!(!cfg.webhooks.enabled);
+        assert!(cfg.validate().is_ok());
+
+        let enabled_empty = Config {
+            auth_token: "secret".to_string(),
+            webhooks: WebhooksConfig {
+                enabled: true,
+                targets: vec![],
+                ..WebhooksConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(enabled_empty.validate().is_err());
+
+        let valid_target = WebhookTargetConfig {
+            name: "door-alerts".to_string(),
+            url: "https://example.com/hook".to_string(),
+            devices: vec![],
+            types: vec!["door.open".to_string()],
+            type_prefixes: vec![],
+            min_severity: Severity::Warn,
+            timeout_secs: 5,
+            max_retries: 2,
+            bearer_token: "secret-bearer".to_string(),
+            hmac_secret: "secret-hmac".to_string(),
+        };
+        let debug_str = format!("{valid_target:?}");
+        assert!(!debug_str.contains("secret-bearer"));
+        assert!(!debug_str.contains("secret-hmac"));
+        assert!(debug_str.contains("<redacted>"));
+
+        let bad_url = Config {
+            auth_token: "secret".to_string(),
+            webhooks: WebhooksConfig {
+                enabled: true,
+                targets: vec![WebhookTargetConfig {
+                    url: "ftp://bad.example/hook".to_string(),
+                    ..valid_target.clone()
+                }],
+                ..WebhooksConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(bad_url.validate().is_err());
+
+        let dup_name = Config {
+            auth_token: "secret".to_string(),
+            webhooks: WebhooksConfig {
+                enabled: true,
+                targets: vec![valid_target.clone(), valid_target],
+                ..WebhooksConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(dup_name.validate().is_err());
+    }
+
+    #[test]
+    fn mqtt_defaults_off_validates_env_and_redacts_password() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "auth_token = \"secret\"").unwrap();
+
+        let cfg = Config::load_with_env(&path, true, &HashMap::new()).unwrap();
+        assert!(!cfg.mqtt.enabled);
+
+        let mut env = HashMap::new();
+        env.insert("EVELOG_MQTT_ENABLED".to_string(), "true".to_string());
+        env.insert("EVELOG_MQTT_HOST".to_string(), "192.168.1.10".to_string());
+        env.insert("EVELOG_MQTT_PORT".to_string(), "1884".to_string());
+        env.insert("EVELOG_MQTT_USERNAME".to_string(), "evelog".to_string());
+        env.insert(
+            "EVELOG_MQTT_PASSWORD".to_string(),
+            "super-secret-mqtt".to_string(),
+        );
+        let cfg_env = Config::load_with_env(&path, true, &env).unwrap();
+        assert!(cfg_env.mqtt.enabled);
+        assert_eq!(cfg_env.mqtt.host, "192.168.1.10");
+        assert_eq!(cfg_env.mqtt.port, 1884);
+        assert!(!format!("{cfg_env:?}").contains("super-secret-mqtt"));
+
+        let missing_host = Config {
+            auth_token: "secret".to_string(),
+            mqtt: MqttConfig {
+                enabled: true,
+                ..MqttConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(missing_host.validate().is_err());
+
+        let bad_qos = Config {
+            auth_token: "secret".to_string(),
+            mqtt: MqttConfig {
+                enabled: true,
+                host: "127.0.0.1".to_string(),
+                qos: 2,
+                ..MqttConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(bad_qos.validate().is_err());
+
+        let bad_prefix = Config {
+            auth_token: "secret".to_string(),
+            mqtt: MqttConfig {
+                enabled: true,
+                host: "127.0.0.1".to_string(),
+                topic_prefix: "evelog/#".to_string(),
+                ..MqttConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(bad_prefix.validate().is_err());
     }
 }

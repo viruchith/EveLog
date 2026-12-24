@@ -6,7 +6,7 @@ use std::fmt;
 pub const MAX_IDENTIFIER_LEN: usize = 64;
 pub const TELEMETRY_EVENT_TYPE: &str = "telemetry.env";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Debug,

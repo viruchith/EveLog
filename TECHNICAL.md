@@ -223,15 +223,27 @@ ssh dietpi@<pi-ip> "
 
 | File | Purpose & Key Citations |
 | :--- | :--- |
-| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.3.0` (`GPL-3.0-only`, 2021 edition), author & homepage metadata (`Viruchith Ganesan`, `viruchith.com`, `contact@viruchith.com`), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L11](Cargo.toml#L1-L11)), minimal runtime deps including `tokio` with `io-util` for `AsyncWriteExt` ([Cargo.toml#L13-L22](Cargo.toml#L13-L22)), and test deps (`tower`, `http-body-util`, `tempfile`) ([Cargo.toml#L24-L27](Cargo.toml#L24-L27)). |
+| [Cargo.toml](Cargo.toml) | Defines package `evelog` v`0.4.0` (`GPL-3.0-only`, 2021 edition), author & homepage metadata (`Viruchith Ganesan`, `viruchith.com`, `contact@viruchith.com`), SEO metadata (`keywords`, `categories`, `repository`) ([Cargo.toml#L1-L11](Cargo.toml#L1-L11)), pure-Rust runtime deps (`axum`, `tokio`, `reqwest` with `rustls-tls`, `hmac`, `sha2`, `hex`, `rumqttc` with `use-rustls`) ([Cargo.toml#L13-L28](Cargo.toml#L13-L28)), and test deps ([Cargo.toml#L30-L33](Cargo.toml#L30-L33)). |
 | [LICENSE](LICENSE) | Verbatim GNU General Public License v3.0 text (`GPL-3.0-only`) ([LICENSE#L1-L674](LICENSE#L1-L674)). |
-| [config.example.toml](config.example.toml) | Documented TOML template covering all 10 config keys (including commented `[auth_tokens]` and `[csv_mirrors]`) and corresponding `EVELOG_*` env overrides ([config.example.toml#L1-L49](config.example.toml#L1-L49)). |
+| [config.example.toml](config.example.toml) | Documented TOML template covering all config keys including `[auth_tokens]`, `[csv_mirrors]`, `[sse]`, `[webhooks]` / `[[webhooks.targets]]`, and `[mqtt]` ([config.example.toml#L1-L95](config.example.toml#L1-L95)). |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | GitHub Actions workflow using SHA-pinned actions to run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, `cargo build --release --locked`, shell/Python syntax checks, and Semgrep static analysis (`--error --metrics=off`) ([.github/workflows/ci.yml#L1-L73](.github/workflows/ci.yml#L1-L73)). |
 
 ### Library & Binary Sources (`src/`)
 
 #### [src/lib.rs](src/lib.rs)
-Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library modules ([src/lib.rs#L1-L6](src/lib.rs#L1-L6)) so integration tests in `tests/` can construct routers and actors directly without spawning subprocesses.
+Exposes `api`, `auth`, `config`, `filter`, `models`, `mqtt`, `retention`, `sse`, `webhooks`, and `writer` as library modules ([src/lib.rs#L1-L10](src/lib.rs#L1-L10)) so integration tests in `tests/` can construct routers and workers directly without spawning subprocesses.
+
+#### [src/filter.rs](src/filter.rs)
+Shared `EventFilter` matching helper (`devices`, `types`, `type_prefixes`, `min_severity`; OR within lists, AND across fields), `parse_severity`, `parse_csv_list`, and 6 unit tests ([src/filter.rs#L1-L161](src/filter.rs#L1-L161)).
+
+#### [src/sse.rs](src/sse.rs)
+Optional `SseHub` (bounded `broadcast` ring buffer, atomic `max_subscribers` cap with RAII `SubscriberGuard`, clean `watch` shutdown), `SseQuery`, authenticated `GET /events/stream` handler emitting `event: <type>` frames and `event: lagged` notices, plus 3 unit tests ([src/sse.rs#L1-L275](src/sse.rs#L1-L275)).
+
+#### [src/webhooks.rs](src/webhooks.rs)
+Optional outbound HTTP webhook fan-out (`WebhookTarget` with redacted `Debug`, non-blocking `WebhookDispatcher`, `sign_payload` HMAC-SHA256 `X-EveLog-Signature-256`, `WebhookWorker` using concurrent `join_all` with retries/exponential backoff on network/`429`/`5xx`), plus 2 unit tests ([src/webhooks.rs#L1-L233](src/webhooks.rs#L1-L233)).
+
+#### [src/mqtt.rs](src/mqtt.rs)
+Optional `MqttPublisher` (non-blocking `try_send`), `sanitize_topic_segment` (blocks `/`, `+`, `#`, whitespace, control chars), `format_topic` (`<prefix>/<device>/<type>`), `MqttWorker` using `rumqttc` with pure-Rust `rustls` TLS and automatic reconnect loop, plus 2 unit tests ([src/mqtt.rs#L1-L201](src/mqtt.rs#L1-L201)).
 
 #### [src/config.rs](src/config.rs)
 - Defaults and constants: `DEFAULT_CONFIG_PATH`, `DEFAULT_BIND_ADDR`, `DEFAULT_LOG_DIR` (`/home/dietpi/evelog/logs`), `DEFAULT_RETENTION_DAYS` (`35`), `DEFAULT_QUEUE_CAPACITY` (`1024`), `DEFAULT_MAX_BODY_BYTES` (`65_536`), `DEFAULT_CSV_MIRROR_ENABLED` (`true`), `DEFAULT_PRUNE_INTERVAL_SECS` (`3600`), `DEFAULT_TOKEN_LABEL` (`"default"`), `MAX_CSV_MIRROR_SLUG_LEN` (`32`) ([src/config.rs#L10-L19](src/config.rs#L10-L19)).
@@ -241,7 +253,7 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 - `resolved_auth_tokens` & `resolved_csv_mirrors` / `csv_mirror_slug`: flatten auth tokens and compile sanitized `[a-z0-9-]+` CSV mirror rules ([src/config.rs#L211-L238](src/config.rs#L211-L238), [src/config.rs#L397-L419](src/config.rs#L397-L419)).
 - `validate`: enforces auth token rules, validates `[csv_mirrors]` (length, conflict with `telemetry.env`, unique slugs, non-empty/non-reserved/non-duplicate CSV fields), and rejects zero-valued capacities/intervals ([src/config.rs#L240-L366](src/config.rs#L240-L366)).
 - `ensure_log_dir_writable`: creates `log_dir` and creates/removes `.evelog-write-probe-<pid>` ([src/config.rs#L368-L390](src/config.rs#L368-L390)).
-- 18 unit tests covering auth tokens, duplicates, env overrides, secret redaction, CSV mirror slug sanitization, parsing, conflicts, field validation, explicit missing file, and directory creation ([src/config.rs#L473-L837](src/config.rs#L473-L837)).
+- 18 unit tests covering auth tokens, duplicates, env overrides, secret redaction, CSV mirror slug sanitization, parsing, conflicts, field validation, explicit missing file, and directory creation, plus unit tests for `sse`, `webhooks`, and `mqtt` configs ([src/config.rs#L1-L1450](src/config.rs#L1-L1450)).
 
 #### [src/models.rs](src/models.rs)
 - Constants: `MAX_IDENTIFIER_LEN = 64` and `TELEMETRY_EVENT_TYPE = "telemetry.env"` ([src/models.rs#L6-L7](src/models.rs#L6-L7)).
@@ -261,10 +273,7 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 - 8 unit tests for exact match, wrong token, missing/wrong prefix, empty expected token, unbound multi-token matching, unknown tokens, empty list, and debug redaction ([src/auth.rs#L104-L169](src/auth.rs#L104-L169)).
 
 #### [src/api.rs](src/api.rs)
-- `AppState`: holds cloned `mpsc::Sender<StoredEvent>`, `Arc<[ClientToken]>`, start `Instant`, and `queue_capacity`, with both `AppState::new` (single token) and `AppState::with_tokens` constructors ([src/api.rs#L18-L46](src/api.rs#L18-L46)).
-- `build_router`: exposes unauthenticated `GET /health` and layers `DefaultBodyLimit::max(max_body_bytes)` inside `require_bearer_auth` on `POST /events` so auth always runs first ([src/api.rs#L48-L61](src/api.rs#L48-L61)).
-- `health_check`: returns `status`, `CARGO_PKG_VERSION`, `uptime_secs`, and `queue_capacity` ([src/api.rs#L63-L70](src/api.rs#L63-L70)).
-- `ingest_event`: extracts raw `Bytes` (mapping `BytesRejection` to `413` or `400`), parses JSON (`400`), validates `IncomingEvent` (`400`), stamps `StoredEvent`, enqueues via `try_send` (`202` or `503`), and logs matched client label at `debug` level ([src/api.rs#L72-L137](src/api.rs#L72-L137)).
+Holds `AppState` (`tx`, `auth_tokens`, `started_at`, `queue_capacity`, optional `sse`, `webhooks`, `mqtt`), mounts `/events/stream` only when SSE is enabled, runs `require_bearer_auth` outside `DefaultBodyLimit`, and fans out `Arc<StoredEvent>` only after `writer.try_send` succeeds ([src/api.rs#L1-L182](src/api.rs#L1-L182)).
 
 #### [src/writer.rs](src/writer.rs)
 - `CSV_HEADER`, `CsvMirrorRule` (header & path helpers), `OpenDailyFile`, and `CsvMirrorState` ([src/writer.rs#L11-L61](src/writer.rs#L11-L61)).
@@ -283,9 +292,7 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 - Unit tests for legacy & custom mirror filenames and rejection of invalid/traversal/unrelated filenames ([src/retention.rs#L177-L219](src/retention.rs#L177-L219)).
 
 #### [src/main.rs](src/main.rs)
-- Zero-dependency CLI parser (`--config <path>`, `--config=<path>`, `-h`/`--help`) and usage printer ([src/main.rs#L13-L61](src/main.rs#L13-L61)).
-- `main`: initializes `tracing_subscriber` with `EnvFilter`, loads/validates config, verifies `log_dir` writability, binds `TcpListener`, spawns `WriterActor::with_csv_mirrors` and `run_retention_loop`, builds `AppState::with_tokens`, serves router with graceful shutdown, drains writer, stops pruner, and returns `ExitCode` ([src/main.rs#L63-L160](src/main.rs#L63-L160)).
-- `shutdown_signal`: handles `SIGINT` and Unix `SIGTERM` ([src/main.rs#L162-L189](src/main.rs#L162-L189)).
+CLI parser, config/storage init, listener bind, writer & retention spawns, independent optional spawns for SSE (`SseHub`), Webhooks (`WebhookWorker`), and MQTT (`MqttWorker`), graceful shutdown with bounded 5s drain timeouts for webhook/MQTT workers, and `SIGINT`/`SIGTERM` signal handler ([src/main.rs#L1-L250](src/main.rs#L1-L250)).
 
 ### Integration Tests (`tests/`)
 
@@ -293,6 +300,8 @@ Exposes `api`, `auth`, `config`, `models`, `retention`, and `writer` as library 
 | :--- | :--- |
 | [tests/api_tests.rs](tests/api_tests.rs) | 11 end-to-end HTTP tests via `tower::ServiceExt::oneshot`: `health_returns_ok_without_auth` ([L45](tests/api_tests.rs#L45)), missing auth `401` ([L65](tests/api_tests.rs#L65)), wrong token `401` ([L81](tests/api_tests.rs#L81)), valid JSONL persistence ([L98](tests/api_tests.rs#L98)), telemetry CSV single-header mirroring ([L144](tests/api_tests.rs#L144)), invalid JSON `400` ([L190](tests/api_tests.rs#L190)), validation error `400` ([L207](tests/api_tests.rs#L207)), oversized body `413` ([L224](tests/api_tests.rs#L224)), queue-full `503` ([L246](tests/api_tests.rs#L246)), unbound multi-token auth ([L284](tests/api_tests.rs#L284)), and independent token revocation ([L350](tests/api_tests.rs#L350)). |
 | [tests/rotation_tests.rs](tests/rotation_tests.rs) | 6 storage tests: deterministic retention boundary (`35` vs `36` days) + unrelated file preservation ([L13](tests/rotation_tests.rs#L13)), current-local-date prune ([L58](tests/rotation_tests.rs#L58)), daily JSONL/CSV rotation across midnight ([L78](tests/rotation_tests.rs#L78)), disabled CSV mirroring ([L119](tests/rotation_tests.rs#L119)), multi-type custom CSV mirrors with legacy `telemetry.env` untouched ([L142](tests/rotation_tests.rs#L142)), and custom mirror retention pruning ([L253](tests/rotation_tests.rs#L253)). |
+| [tests/sse_tests.rs](tests/sse_tests.rs) | 6 SSE integration tests: `404` when disabled, `401` auth enforcement, `400` bad `min_severity`, filtered live streaming + shutdown close, no phantom broadcast on `503`, and `max_subscribers` + `lagged` notice + slot release ([tests/sse_tests.rs#L1-L235](tests/sse_tests.rs#L1-L235)). |
+| [tests/fanout_tests.rs](tests/fanout_tests.rs) | 2 multi-sink integration tests: live mock webhook server verifying filtering, Bearer header, HMAC-SHA256 signature, and retry on `500`; and all 3 fan-out modes operating simultaneously with writer persistence ([tests/fanout_tests.rs#L1-L209](tests/fanout_tests.rs#L1-L209)). |
 
 ### Tooling & Deployment (`tools/`, `deploy/`)
 
