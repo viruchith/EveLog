@@ -5,9 +5,12 @@ All notable changes to **EveLog** (`evelog`) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **Related Docs:** [README.md](README.md) · [TECHNICAL.md](TECHNICAL.md) · [CI Workflow](.github/workflows/ci.yml)
+> **Related Docs:** [README.md](README.md) · [LISTENERS.md](LISTENERS.md) · [TECHNICAL.md](TECHNICAL.md) · [CI Workflow](.github/workflows/ci.yml)
 
 ## [Unreleased]
+
+### Added
+- Comprehensive [LISTENERS.md](LISTENERS.md) setup, integration, and troubleshooting guide covering SSE, Webhooks (HMAC-SHA256, Home Assistant, `ntfy`), MQTT (Mosquitto setup, wildcards, TLS), scenario matrix, and cross-links across docs.
 
 ## [0.4.0] - 2026-12-24
 

@@ -2,7 +2,7 @@
 
 Deep technical reference for **EveLog** (`evelog`): system architecture, concurrency and durability guarantees, run/deploy/maintain runbook, security model, and file-by-file implementation details with exact line citations.
 
-> **Related Docs:** [README.md](README.md) · [CHANGELOG.md](CHANGELOG.md) · [CI Workflow](.github/workflows/ci.yml)
+> **Related Docs:** [README.md](README.md) · [LISTENERS.md](LISTENERS.md) · [CHANGELOG.md](CHANGELOG.md) · [CI Workflow](.github/workflows/ci.yml)
 
 ---
 

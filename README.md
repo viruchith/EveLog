@@ -10,7 +10,7 @@
 [![Version](https://img.shields.io/badge/Version-0.4.0-blue)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-[Architecture & Internals](TECHNICAL.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
+[Architecture & Internals](TECHNICAL.md) · [Listeners Guide](LISTENERS.md) · [Changelog](CHANGELOG.md) · [Quickstart](#quickstart) · [API Reference](#api-reference) · [Deploy to DietPi](#deploy-to-dietpi)
 
 </div>
 
@@ -136,7 +136,7 @@ All three listener modes are **disabled by default** and independently toggleabl
 - **Webhooks (`[webhooks].enabled = true`):** Delivers matching events to `[[webhooks.targets]]` via HTTP `POST` with retries, exponential backoff, optional Bearer auth, and optional HMAC-SHA256 `X-EveLog-Signature-256: sha256=<hex>` signing (`hmac_secret`).
 - **MQTT (`[mqtt].enabled = true`):** Publishes matching events to `<topic_prefix>/<sanitized_device>/<sanitized_type>` with automatic reconnect and optional pure-Rust TLS (`use_tls = true`).
 
-See [config.example.toml](config.example.toml) for complete configuration examples and [TECHNICAL.md](TECHNICAL.md) for concurrency, filtering, and security details.
+See [LISTENERS.md](LISTENERS.md) for the complete setup, client code examples (Python, `curl`, Home Assistant, Mosquitto), scenario matrix, and troubleshooting guide. See [config.example.toml](config.example.toml) for template config and [TECHNICAL.md](TECHNICAL.md) for internals.
 
 ## API Reference
 
@@ -276,6 +276,7 @@ python3 -m py_compile tools/send_test_event.py
 | :--- | :--- |
 | **[README.md](README.md)** | Project overview, quickstart, API reference, and deployment summary |
 | **[TECHNICAL.md](TECHNICAL.md)** | Architecture diagrams, run/deploy/maintain runbook, security model, and file-by-file implementation citations |
+| **[LISTENERS.md](LISTENERS.md)** | Complete setup guide, client examples, scenario matrix, and troubleshooting for SSE, Webhooks (HMAC-SHA256), and MQTT |
 | **[CHANGELOG.md](CHANGELOG.md)** | Release history following *Keep a Changelog* |
 
 ## Author & License
