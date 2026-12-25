@@ -1,6 +1,10 @@
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod filter;
 pub mod models;
+pub mod mqtt;
 pub mod retention;
+pub mod sse;
+pub mod webhooks;
 pub mod writer;

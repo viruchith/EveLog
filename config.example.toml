@@ -1,5 +1,5 @@
 # Example configuration for EveLog
-# Copy to config.toml and replace auth_token with a strong secret.
+# Copy to config.toml and configure at least one auth token.
 # Any field may be overridden via EVELOG_* environment variables.
 
 # Socket address to listen on (ENV: EVELOG_BIND_ADDR)
@@ -9,9 +9,20 @@ bind_addr = "0.0.0.0:8080"
 # Avoid /var/log or /tmp on DietPi RAMlog systems.
 log_dir = "/home/dietpi/evelog/logs"
 
-# Required non-empty Bearer token for POST /events (ENV: EVELOG_AUTH_TOKEN)
+# Option A: Single shared Bearer token for POST /events (ENV: EVELOG_AUTH_TOKEN)
+# Optional if [auth_tokens] has at least one entry.
 # Generate one with: openssl rand -hex 32
 auth_token = "replace-with-a-long-random-secret-token"
+
+# Option B: Per-client / per-device named Bearer tokens (ENV: EVELOG_AUTH_TOKENS="label1=tok1,label2=tok2")
+# Tokens are NOT bound to the JSON payload's `device` field; any valid token is accepted.
+# This lets you rotate or revoke an individual client without updating every other client.
+# Can be used alone (omit `auth_token` above) or alongside `auth_token`.
+# Duplicate token values are rejected on startup; label "default" is reserved when `auth_token` is set.
+# [auth_tokens]
+# esp32-door-01 = "replace-with-openssl-rand-hex-32"
+# esp32-dht-01  = "replace-with-another-openssl-rand-hex-32"
+# mac-cli       = "replace-with-another-openssl-rand-hex-32"
 
 # Number of days to retain daily rotated files (ENV: EVELOG_RETENTION_DAYS)
 retention_days = 35
@@ -25,5 +36,60 @@ max_body_bytes = 65536
 # Mirror events with type == "telemetry.env" to telemetry_YYYY-MM-DD.csv (ENV: EVELOG_CSV_MIRROR)
 csv_mirror_enabled = true
 
+# Optional: mirror additional event types to separate daily CSV files:
+#   telemetry_<slug>_YYYY-MM-DD.csv (header always prepends timestamp,device)
+# Strip optional leading "telemetry." and sanitize to [a-z0-9-] (max 32 chars).
+# Change columns at day rollover (or rename the day's CSV) so headers match rows.
+# Rejects "telemetry.env" while csv_mirror_enabled = true.
+# [csv_mirrors]
+# "telemetry.power" = ["voltage_v", "current_a", "power_w"]
+# "telemetry.soil"  = ["moisture_pct", "soil_temp_c"]
+
 # Interval in seconds between retention pruning passes (ENV: EVELOG_PRUNE_INTERVAL_SECS)
 prune_interval_secs = 3600
+
+# Optional real-time Server-Sent Events stream at GET /events/stream (Bearer auth required).
+# Disabled by default (zero overhead). Supports query filters: device, type, type_prefix, min_severity.
+# Enable any combination of [sse], [webhooks], and [mqtt] (none, one, two, or all three).
+# [sse]
+# enabled = true            # ENV: EVELOG_SSE_ENABLED
+# buffer_capacity = 256     # Broadcast ring buffer size
+# max_subscribers = 32      # Max concurrent SSE connections
+# keepalive_secs = 15       # Keep-alive comment interval
+
+# Optional outbound HTTP webhooks with retries and HMAC-SHA256 signing (X-EveLog-Signature-256).
+# Disabled by default. Failures/timeouts never block POST /events or disk writes.
+# [webhooks]
+# enabled = true            # ENV: EVELOG_WEBHOOKS_ENABLED
+# queue_capacity = 256
+#
+# [[webhooks.targets]]
+# name = "door-alerts"
+# url = "http://192.168.1.10:8123/api/webhook/evelog-door"
+# devices = []              # Empty = match all
+# types = ["door.open", "door.closed", "alarm.breach"]
+# type_prefixes = []        # e.g., ["door."]
+# min_severity = "warn"     # debug | info | warn | error | critical
+# timeout_secs = 5
+# max_retries = 2
+# bearer_token = ""         # Optional Authorization: Bearer <token> (redacted in logs)
+# hmac_secret = ""          # Optional HMAC-SHA256 secret (redacted in logs)
+
+# Optional MQTT publisher publishing to <topic_prefix>/<device>/<type> (pure-Rust rustls TLS).
+# Disabled by default. Broker outages never block POST /events or disk writes.
+# [mqtt]
+# enabled = true            # ENV: EVELOG_MQTT_ENABLED
+# host = "192.168.1.10"     # ENV: EVELOG_MQTT_HOST
+# port = 1883               # ENV: EVELOG_MQTT_PORT
+# client_id = "evelog"
+# topic_prefix = "evelog"
+# qos = 1                   # 0 or 1
+# retain = false
+# username = ""             # ENV: EVELOG_MQTT_USERNAME
+# password = ""             # ENV: EVELOG_MQTT_PASSWORD (redacted in logs)
+# use_tls = false
+# queue_capacity = 256
+# devices = []
+# types = []
+# type_prefixes = []
+# min_severity = "debug"

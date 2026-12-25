@@ -1,6 +1,9 @@
 use evelog::api::{build_router, AppState};
 use evelog::config::{Config, DEFAULT_CONFIG_PATH};
+use evelog::mqtt::{MqttPublisher, MqttWorker};
 use evelog::retention::run_retention_loop;
+use evelog::sse::SseHub;
+use evelog::webhooks::{WebhookDispatcher, WebhookWorker};
 use evelog::writer::WriterActor;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -64,6 +67,7 @@ async fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    // nosemgrep: rust.lang.security.args.args -- parse_args skips argv[0] and only parses --config/--help.
     let (config_path, explicit_path) = match parse_args(std::env::args()) {
         Ok(CliAction::Help) => {
             print_usage();
@@ -110,17 +114,67 @@ async fn main() -> ExitCode {
     let (tx, rx) = mpsc::channel(config.queue_capacity);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let writer_handle =
-        tokio::spawn(WriterActor::new(config.log_dir.clone(), config.csv_mirror_enabled, rx).run());
+    let writer_handle = tokio::spawn(
+        WriterActor::with_csv_mirrors(
+            config.log_dir.clone(),
+            config.csv_mirror_enabled,
+            rx,
+            config.resolved_csv_mirrors(),
+        )
+        .run(),
+    );
 
     let retention_handle = tokio::spawn(run_retention_loop(
         config.log_dir.clone(),
         config.retention_days,
         Duration::from_secs(config.prune_interval_secs),
-        shutdown_rx,
+        shutdown_rx.clone(),
     ));
 
-    let state = AppState::new(tx, config.auth_token, config.queue_capacity);
+    let auth_tokens = config.resolved_auth_tokens();
+    let mut state = AppState::with_tokens(tx, auth_tokens, config.queue_capacity);
+
+    if config.sse.enabled {
+        tracing::info!(
+            buffer_capacity = config.sse.buffer_capacity,
+            max_subscribers = config.sse.max_subscribers,
+            keepalive_secs = config.sse.keepalive_secs,
+            "SSE event stream enabled at GET /events/stream"
+        );
+        state = state.with_sse(SseHub::new(
+            config.sse.buffer_capacity,
+            config.sse.max_subscribers,
+            config.sse.keepalive_secs,
+            shutdown_rx,
+        ));
+    }
+
+    let webhook_handle = if config.webhooks.enabled {
+        let targets = config.resolved_webhook_targets();
+        let (wh_tx, wh_rx) = mpsc::channel(config.webhooks.queue_capacity);
+        let worker = match WebhookWorker::new(targets, wh_rx) {
+            Ok(w) => w,
+            Err(err) => {
+                tracing::error!(error = %err, "failed to initialize webhook HTTP client");
+                return ExitCode::FAILURE;
+            }
+        };
+        state = state.with_webhooks(WebhookDispatcher::new(wh_tx));
+        Some(tokio::spawn(worker.run()))
+    } else {
+        None
+    };
+
+    let mqtt_handle = if config.mqtt.enabled {
+        let mqtt_cfg = config.resolved_mqtt_config();
+        let (mq_tx, mq_rx) = mpsc::channel(mqtt_cfg.queue_capacity);
+        let worker = MqttWorker::new(&mqtt_cfg, mq_rx);
+        state = state.with_mqtt(MqttPublisher::new(mq_tx));
+        Some(tokio::spawn(worker.run()))
+    } else {
+        None
+    };
+
     let app = build_router(state, config.max_body_bytes);
 
     let serve_result = axum::serve(listener, app)
@@ -140,6 +194,22 @@ async fn main() -> ExitCode {
     }
     if let Err(err) = retention_handle.await {
         tracing::error!(error = %err, "retention task panicked");
+    }
+
+    let drain_timeout = Duration::from_secs(5);
+    if let Some(handle) = webhook_handle {
+        match tokio::time::timeout(drain_timeout, handle).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(error = %err, "webhook task panicked"),
+            Err(_) => tracing::warn!("webhook worker drain timed out during shutdown"),
+        }
+    }
+    if let Some(handle) = mqtt_handle {
+        match tokio::time::timeout(drain_timeout, handle).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(error = %err, "MQTT task panicked"),
+            Err(_) => tracing::warn!("MQTT worker drain timed out during shutdown"),
+        }
     }
 
     if serve_result.is_err() {
